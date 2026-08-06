@@ -272,6 +272,38 @@ class TestDateTimestamp:
         result = timestamp_to_date(ts)
         assert result == original
 
+    def test_date_to_timestamp_helsinki_midnight(self):
+        """Conversion must use Europe/Helsinki, not local system TZ.
+
+        2025-01-15 is in winter (EET, UTC+2), so Helsinki midnight is
+        2025-01-14T22:00:00Z.
+        """
+        ts = date_to_timestamp("2025-01-15")
+        assert ts == 1736892000000
+
+    def test_date_to_timestamp_helsinki_summer_dst(self):
+        """2025-06-15 is in summer (EEST, UTC+3)."""
+        ts = date_to_timestamp("2025-06-15")
+        assert ts == 1749934800000
+
+    def test_timestamp_to_date_helsinki_exact(self):
+        # 1736892000000 == 2025-01-15T00:00:00+02:00 (Helsinki winter time)
+        assert timestamp_to_date(1736892000000) == "2025-01-15"
+
+    def test_timezone_independent_of_system_tz(self, monkeypatch):
+        """Result should not depend on the OS TZ environment variable."""
+        import time
+
+        monkeypatch.setenv("TZ", "America/Los_Angeles")
+        time.tzset()
+        try:
+            ts = date_to_timestamp("2025-01-15")
+            assert ts == 1736892000000
+            assert timestamp_to_date(ts) == "2025-01-15"
+        finally:
+            monkeypatch.delenv("TZ", raising=False)
+            time.tzset()
+
 
 class TestTransforms:
     """Tests for Transforms.apply() method."""
@@ -533,6 +565,46 @@ class TestSpecialCasesBuildChannel:
         assert result["registrationRequired"] is True
         assert result["registrationUrl"] == "https://example.com/register"
         assert result["map"]["center"]["coordinates"] == [24.9, 60.2]
+
+    def test_default_period_is_p1w(self):
+        location = {"address": {"postal_code": "00100"}}
+        schedule = {"start_date": "2025-01-15", "end_date": "2025-05-15"}
+        registration = {}
+
+        result = SpecialCases.build_channel_structure(location, schedule, registration)
+
+        assert result["events"][0]["recurrence"]["period"] == "P1W"
+        assert result["events"][0]["recurrence"]["exclude"] == []
+
+    def test_custom_period(self):
+        location = {"address": {"postal_code": "00100"}}
+        schedule = {
+            "start_date": "2025-01-15",
+            "end_date": "2025-05-15",
+            "period": "P2W",
+        }
+        registration = {}
+
+        result = SpecialCases.build_channel_structure(location, schedule, registration)
+
+        assert result["events"][0]["recurrence"]["period"] == "P2W"
+
+    def test_exclude_converted_to_timestamps(self):
+        location = {"address": {"postal_code": "00100"}}
+        schedule = {
+            "start_date": "2025-01-15",
+            "end_date": "2025-05-15",
+            "exclude": ["2025-02-12", "2025-03-19"],
+        }
+        registration = {}
+
+        result = SpecialCases.build_channel_structure(location, schedule, registration)
+
+        exclude = result["events"][0]["recurrence"]["exclude"]
+        assert exclude == [
+            date_to_timestamp("2025-02-12"),
+            date_to_timestamp("2025-03-19"),
+        ]
 
 
 # =============================================================================
@@ -812,6 +884,99 @@ class TestTransformerApiToYaml:
         assert "channels" in result
         assert len(result["channels"]) == 2
 
+    def test_exclude_included_when_present(self):
+        transformer = Transformer()
+        exclude_ts = date_to_timestamp("2025-02-12")
+        activity = {
+            "traits": {
+                "translations": {"fi": {"name": "Test"}},
+                "channels": [
+                    {
+                        "events": [
+                            {
+                                "start": 1736899200000,
+                                "recurrence": {
+                                    "end": 1747267200000,
+                                    "exclude": [exclude_ts],
+                                    "daySpecificTimes": [],
+                                },
+                            }
+                        ]
+                    }
+                ],
+            }
+        }
+
+        result = transformer.api_to_yaml(activity)
+
+        assert result["schedule"]["exclude"] == ["2025-02-12"]
+
+    def test_exclude_omitted_when_empty(self):
+        transformer = Transformer()
+        activity = {
+            "traits": {
+                "translations": {"fi": {"name": "Test"}},
+                "channels": [
+                    {
+                        "events": [
+                            {
+                                "start": 1736899200000,
+                                "recurrence": {"end": 1747267200000, "exclude": []},
+                            }
+                        ]
+                    }
+                ],
+            }
+        }
+
+        result = transformer.api_to_yaml(activity)
+
+        assert "exclude" not in result.get("schedule", {})
+
+    def test_period_included_when_non_default(self):
+        transformer = Transformer()
+        activity = {
+            "traits": {
+                "translations": {"fi": {"name": "Test"}},
+                "channels": [
+                    {
+                        "events": [
+                            {
+                                "start": 1736899200000,
+                                "recurrence": {"end": 1747267200000, "period": "P2W"},
+                            }
+                        ]
+                    }
+                ],
+            }
+        }
+
+        result = transformer.api_to_yaml(activity)
+
+        assert result["schedule"]["period"] == "P2W"
+
+    def test_period_omitted_when_default(self):
+        transformer = Transformer()
+        activity = {
+            "traits": {
+                "translations": {"fi": {"name": "Test"}},
+                "channels": [
+                    {
+                        "events": [
+                            {
+                                "start": 1736899200000,
+                                "recurrence": {"end": 1747267200000, "period": "P1W"},
+                            }
+                        ]
+                    }
+                ],
+            }
+        }
+
+        result = transformer.api_to_yaml(activity)
+
+        assert "period" not in result.get("schedule", {})
+
 
 class TestTransformerRoundTrip:
     """Tests for round-trip conversion (YAML -> API -> YAML)."""
@@ -875,6 +1040,48 @@ class TestTransformerRoundTrip:
         assert result["pricing"]["type"] == original["pricing"]["type"]
         assert result["schedule"]["start_date"] == original["schedule"]["start_date"]
         assert result["schedule"]["end_date"] == original["schedule"]["end_date"]
+
+    def test_exclude_and_period_roundtrip(self):
+        """schedule.exclude and schedule.period should survive a round trip."""
+        transformer = Transformer()
+        original = {
+            "title": {"fi": "Test"},
+            "location": {"address": {"postal_code": "00100"}},
+            "schedule": {
+                "start_date": "2025-01-15",
+                "end_date": "2025-05-15",
+                "weekly": [],
+                "exclude": ["2025-02-12", "2025-03-19"],
+                "period": "P2W",
+            },
+            "registration": {"info": {"fi": "", "en": ""}},
+        }
+
+        api_format = transformer.yaml_to_api(original)
+        result = transformer.api_to_yaml(api_format)
+
+        assert result["schedule"]["exclude"] == ["2025-02-12", "2025-03-19"]
+        assert result["schedule"]["period"] == "P2W"
+
+    def test_default_period_not_emitted_on_roundtrip(self):
+        """When period is left at the default P1W, it should not appear in output YAML."""
+        transformer = Transformer()
+        original = {
+            "title": {"fi": "Test"},
+            "location": {"address": {"postal_code": "00100"}},
+            "schedule": {
+                "start_date": "2025-01-15",
+                "end_date": "2025-05-15",
+                "weekly": [],
+            },
+            "registration": {"info": {"fi": "", "en": ""}},
+        }
+
+        api_format = transformer.yaml_to_api(original)
+        result = transformer.api_to_yaml(api_format)
+
+        assert "period" not in result.get("schedule", {})
+        assert "exclude" not in result.get("schedule", {})
 
 
 # =============================================================================

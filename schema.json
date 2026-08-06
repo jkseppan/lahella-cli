@@ -5,7 +5,7 @@
   "description": "Reverse engineered schema for managing hobbies on lahella.fi",
   "type": "object",
   "required": [
-    "courses"
+    "events"
   ],
   "properties": {
     "defaults": {
@@ -202,6 +202,11 @@
           "$ref": "#/$defs/recurrenceGap",
           "description": "Optional gap for bi-weekly etc. Use P2W with period P1W for every other week"
         },
+        "period": {
+          "$ref": "#/$defs/recurrencePeriod",
+          "default": "P1W",
+          "description": "Recurrence period sent to the API (recurrence.period). Default P1W (weekly)."
+        },
         "weekly": {
           "type": "array",
           "items": {
@@ -231,6 +236,10 @@
           "default": "4"
         },
         "recurrence_period": {
+          "$ref": "#/$defs/recurrencePeriod",
+          "default": "P1W"
+        },
+        "period": {
           "$ref": "#/$defs/recurrencePeriod",
           "default": "P1W"
         }

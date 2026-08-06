@@ -11,6 +11,13 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, TypedDict, cast
+from zoneinfo import ZoneInfo
+
+# ponytail: Lähellä.fi is Finland-only, so a single fixed timezone is used for
+# all date<->timestamp conversions. If per-activity timezones are ever needed,
+# thread schedule.timezone through these functions instead of using this
+# module-level constant.
+HELSINKI_TZ = ZoneInfo("Europe/Helsinki")
 
 
 # =============================================================================
@@ -55,6 +62,8 @@ class ScheduleDict(TypedDict, total=False):
     start_date: str
     end_date: str
     weekly: list[dict[str, Any]]
+    exclude: list[str]
+    period: str
 
 
 class ChannelDataDict(TypedDict):
@@ -210,18 +219,18 @@ def html_texts_equal(html1: str, html2: str) -> bool:
 
 
 def date_to_timestamp(date_str: str) -> int:
-    """Convert YYYY-MM-DD to milliseconds timestamp."""
+    """Convert YYYY-MM-DD to milliseconds timestamp (Europe/Helsinki midnight)."""
     if not date_str:
         return 0
-    dt = datetime.strptime(date_str, "%Y-%m-%d")
+    dt = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=HELSINKI_TZ)
     return int(dt.timestamp() * 1000)
 
 
 def timestamp_to_date(ts: int | None) -> str:
-    """Convert milliseconds timestamp to YYYY-MM-DD."""
+    """Convert milliseconds timestamp to YYYY-MM-DD (Europe/Helsinki local date)."""
     if ts is None or ts == 0:
         return ""
-    return datetime.fromtimestamp(ts / 1000).strftime("%Y-%m-%d")
+    return datetime.fromtimestamp(ts / 1000, tz=HELSINKI_TZ).strftime("%Y-%m-%d")
 
 
 class Transforms:
@@ -577,8 +586,10 @@ class SpecialCases:
         ]
 
         recurrence = {
-            "period": "P1W",
-            "exclude": [],
+            "period": schedule.get("period", "P1W"),
+            "exclude": [
+                date_to_timestamp(d) for d in schedule.get("exclude", [])
+            ],
             "end": date_to_timestamp(schedule.get("end_date", "")),
             "daySpecificTimes": day_specific_times,
         }
@@ -779,6 +790,19 @@ class Transformer:
         if weekly:
             set_nested(result, "schedule.weekly", weekly)
 
+        recurrence = get_nested(
+            activity, "traits.channels[0].events[0].recurrence", {}
+        )
+        exclude = [
+            timestamp_to_date(ts) for ts in recurrence.get("exclude", [])
+        ]
+        if exclude:
+            set_nested(result, "schedule.exclude", exclude)
+
+        period = recurrence.get("period")
+        if period and period != "P1W":
+            set_nested(result, "schedule.period", period)
+
         channels = get_nested(activity, "traits.channels", [])
         if len(channels) > 1:
             result_channels: list[ChannelDataDict] = []
@@ -825,7 +849,7 @@ class Transformer:
                     recurrence = event.get("recurrence", {})
                     day_times = recurrence.get("daySpecificTimes", [])
 
-                    ch_data["schedule"] = {
+                    ch_schedule: ScheduleDict = {
                         "timezone": event.get("timeZone", "Europe/Helsinki"),
                         "start_date": timestamp_to_date(event.get("start", 0)),
                         "end_date": timestamp_to_date(recurrence.get("end", 0)),
@@ -838,6 +862,19 @@ class Transformer:
                             for dt in day_times
                         ],
                     }
+
+                    ch_exclude = [
+                        timestamp_to_date(ts)
+                        for ts in recurrence.get("exclude", [])
+                    ]
+                    if ch_exclude:
+                        ch_schedule["exclude"] = ch_exclude
+
+                    ch_period = recurrence.get("period")
+                    if ch_period and ch_period != "P1W":
+                        ch_schedule["period"] = ch_period
+
+                    ch_data["schedule"] = ch_schedule
 
                 result_channels.append(ch_data)
 
