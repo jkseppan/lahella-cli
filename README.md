@@ -73,97 +73,139 @@ Please take backups of your lähellä.fi data before using this alpha software.
    uv run playwright install chromium
    ```
 
-## Quick Start
+   (Not on PyPI yet — clone-and-`uv sync` is the way. A published package may
+   happen one day.)
 
-### 1. Set Up Authentication
+Everything is a subcommand of `lahella`. Run `uv run lahella --help` to see them
+all, or `uv run lahella <command> --help` for a specific one.
 
-Create an `auth.yaml` file with your Lähellä.fi credentials:
+## The `lahella` command
+
+| Command | What it does |
+|---------|--------------|
+| `lahella init` | Scaffold `auth.yaml` and a starter `events.yaml` in the current directory |
+| `lahella login` | Log in via a headless browser and save auth cookies to `auth.yaml` |
+| `lahella auth` | Test authentication and refresh tokens if they expired |
+| `lahella list` | List the activities currently on the server |
+| `lahella download` | Download activities as YAML (default) or JSON |
+| `lahella create` | Create one activity from a local event |
+| `lahella sync` | Diff local events against the server, and optionally push changes |
+
+Most commands take a **selector** to pick a local event: an exact `_key`, a
+1-based index, an exact title (Finnish or English, case-insensitive), or a
+substring of a title. So `lahella create 1`, `lahella sync boxing`, and
+`lahella create abc123` all work.
+
+**Finding your group ID:** log in to
+[hallinta.lahella.fi](https://hallinta.lahella.fi) and go to
+<https://hallinta.lahella.fi/en-GB/groups>.
+
+`lahella login` uses automated browser login (via Playwright) to obtain
+authentication tokens. If that fails (because of a CAPTCHA or something) you can
+paste the auth cookies into `auth.yaml` by hand from a browser.
+
+## Typical workflows
+
+### 1. Starting fresh (nothing on lahella.fi yet)
+
+```bash
+uv run lahella init      # prompts for email + group ID, writes auth.yaml + events.yaml
+uv run lahella login     # (password prompted if you left it blank in init)
+# ...edit events.yaml, uncomment and fill in the example event...
+uv run lahella create 1 --dry-run   # inspect the payload, no network calls
+uv run lahella create 1             # actually create it
+```
+
+`create` writes the server-assigned `_key` back into `events.yaml` (preserving
+your comments and anchors), so later `sync`/`download` runs know which server
+activity each local event maps to.
+
+### 2. You already have listings and don't want to clobber them
+
+```bash
+uv run lahella login
+uv run lahella download -o events.yaml   # refuses to overwrite unless you pass --force
+uv run lahella sync                       # should report "no changes"
+```
+
+`download` writes to stdout by default so you can pipe it; with `-o FILE` it
+refuses to overwrite an existing file unless you add `--force`.
+
+### 3. Coming back later (someone may have edited things on the website)
+
+```bash
+uv run lahella sync        # shows any drift between local and server
+```
+
+If the **remote** is the source of truth, pull a fresh copy and reconcile:
+
+```bash
+uv run lahella download -o fresh.yaml
+# ...compare fresh.yaml with events.yaml, copy over what you want...
+mv fresh.yaml events.yaml
+```
+
+If your **local** file is the source of truth, push it up:
+
+```bash
+uv run lahella sync --apply   # pushes LOCAL → server, confirming each change
+```
+
+### 4. Cancel a single session
+
+Add the date to the schedule's `exclude` list, then push just that event:
 
 ```yaml
-auth:
-  email: your.email@example.com
-  password: your_password
-  group_id: "your_organization_group_id"
-  cookies: ""
+schedule:
+  # ...
+  exclude: ['2026-02-15']   # no session on this date
 ```
-
-**Finding your group ID:**
-1. Log in to [hallinta.lahella.fi](https://hallinta.lahella.fi)
-2. Go to <https://hallinta.lahella.fi/en-GB/groups>
-
-**Run the login script** to authenticate and save session tokens:
-```bash
-uv run lahella-login
-```
-
-This uses automated browser login (via Playwright) to obtain authentication tokens and saves them to `auth.yaml`.
-If that fails (because of Captcha or something) try getting the auth cookies by hand from a browser.
-
-### 2. Create Your First Activity
-
-Go clickety-click in the interface to create an activity.
-You'll see what the fields mean and what they want you to do with them.
-
-### 3. Download the activity
 
 ```bash
-uv run lahella-download --yaml --output events.yaml
+uv run lahella sync boxing --apply
 ```
 
-**Understanding the YAML format:**
-- Text fields like `summary` and `description` use HTML formatting with `<p dir="ltr">` for paragraphs
-  (lest you forget which way the three supported languages Finnish, Swedish and English are written)
-  - Perhaps write a fairly complete text in the web interface first,
-    then edit the downloaded YAML later
-- `weekday` uses numbers: 1=Monday, 7=Sunday
-- Dates are in YYYY-MM-DD format
+### 5. A new activity that runs on alternate weeks
 
+Add a new event with `schedule.period: P2W`, then create it:
 
-### 4. Create more activities
-
-Edit the YAML file and add another activity!
-Then try creating it remotely:
+```yaml
+schedule:
+  start_date: '2026-01-11'
+  end_date: '2026-05-24'
+  period: P2W               # every other week
+  weekly:
+    - weekday: 3
+      start_time: "18:00"
+      end_time: "19:30"
+```
 
 ```bash
-uv run lahella-create
+uv run lahella create "Alternate Week Class"
 ```
 
-The script will show a list of locally defined activities
-and tell you how to pick the one to create.
-
-### 5. Download again
+### 6. Bulk edits with an LLM
 
 ```bash
-uv run lahella-download --yaml --output downloaded_events.yaml
+uv run lahella download -o events.yaml
+# ...hand events.yaml to an LLM and let it edit descriptions, categories, etc...
+uv run lahella sync          # eyeball the colored, word-level diff
+uv run lahella sync --apply  # push everything you approved
 ```
 
-Compare to your original file.
-There should be `_id` and `_status` fields for your new event.
-The script will not automatically publish the event; for now,
-you'll have to do it via the web interface.
-There are likely some other changes, such as coordinates added to addresses.
-If the file looks good, move it in place:
+`sync` colorizes its diff when writing to a terminal (and honors `NO_COLOR`).
+Exit codes make it script-friendly: `0` = no differences (or everything
+applied), `1` = differences found but not applied, `2` = errors.
 
-```bash
-mv downloaded_events.yaml events.yaml
-```
+**A note on the YAML format:**
+- Text fields like `summary` and `description` use HTML with `<p dir="ltr">`
+  for paragraphs (lest you forget which way Finnish, Swedish and English are
+  written). Perhaps write a fairly complete text in the web interface first,
+  then edit the downloaded YAML later.
+- `weekday` uses numbers: 1=Monday, 7=Sunday.
+- Dates are in `YYYY-MM-DD` format.
 
-### 6. Edit and Sync
-
-Edit the activities, see how your local and remote versions differ:
-
-```bash
-uv run lahella-sync --all
-```
-
-and if you want to commit the changes to the remote:
-
-```bash
-uv run lahella-sync --all --apply
-```
-
-
-### 7. Set up YAML anchors and aliases
+### Set up YAML anchors and aliases
 
 The point of this whole exercise is to reduce duplicated effort,
 and the reason to tolerate YAML is to be able to use its features.
@@ -209,8 +251,9 @@ Now we should remember that the YAML is all generated client-side,
 so downloading a fresh copy of `events.yaml`
 will cheerfully overwrite all your neat anchor-based deduplication.
 The solution is to not overwrite it but write a separate file
-and let the download script reference the original.
-(It automatically looks for `events.yaml` but you can use `-t something_else.yaml`.)
+and let `download` reference the original for its templates.
+(`lahella download` automatically looks for `events.yaml`, but you can point it
+elsewhere with `--templates something_else.yaml`.)
 It should detect when to use the `<<: *` operator.
 
 ## Authentication Management
@@ -220,10 +263,10 @@ It should detect when to use the `<<: *` operator.
 The tool automatically refreshes authentication tokens when they expire. If you see "Unauthorized" errors:
 
 ```bash
-uv run lahella-auth
+uv run lahella auth
 ```
 
-This attempts to refresh your tokens. If refresh fails, run `uv run lahella-login` again to re-authenticate.
+This attempts to refresh your tokens. If refresh fails, run `uv run lahella login` again to re-authenticate.
 
 
 ## Configuration Reference
@@ -331,6 +374,8 @@ schedule:
   start_date: '2026-01-11'
   end_date: '2026-05-24'
   timezone: Europe/Helsinki
+  period: P1W                 # optional; see below
+  exclude: ['2026-02-15']     # optional; see below
   weekly:
     - weekday: 2      # Tuesday
       start_time: "18:00"
@@ -340,11 +385,30 @@ schedule:
       end_time: "19:30"
 ```
 
-Weekday numbers are 1-based where 1 is Monday.
+Weekday numbers are 1-based where 1 is Monday. Dates are `YYYY-MM-DD`.
 
-There are recurrence periods like `P1W` for weekly,
-and recurrence gaps like `P2W`... it's pretty confusing ,
-but just create it on the server first and then copy the working configuration.
+| Field | Default | Description |
+|-------|---------|-------------|
+| `period` | `P1W` | Recurrence interval as an ISO-8601 duration. `P1W` = every week, `P2W` = every other week, and so on. |
+| `exclude` | (none) | A list of `YYYY-MM-DD` dates to drop from the recurrence — e.g. cancel a single session without touching the rest of the run. |
+
+For example, to run a class on alternate weeks and skip the mid-February
+session:
+
+```yaml
+schedule:
+  start_date: '2026-01-11'
+  end_date: '2026-05-24'
+  period: P2W                 # every other week
+  exclude: ['2026-02-15']     # ...but not this date
+  weekly:
+    - weekday: 2
+      start_time: "18:00"
+      end_time: "19:30"
+```
+
+The recurrence syntax is a bit confusing; when in doubt, create the activity on
+the server first and then copy the working configuration into your YAML.
 
 ## Acknowledgments
 

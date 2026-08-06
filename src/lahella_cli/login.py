@@ -2,8 +2,7 @@
 """
 Automate login to hallinta.lahella.fi and update auth.yaml with fresh cookies.
 
-Usage:
-    python login.py
+Used by the ``lahella login`` subcommand.
 """
 
 import sys
@@ -18,18 +17,18 @@ AUTH_FILE = Path.cwd() / "auth.yaml"
 LOGIN_URL = "https://hallinta.lahella.fi/login"
 
 
-def load_credentials() -> tuple[str, str]:
-    """Load email and password from auth.yaml."""
+def load_credentials() -> tuple[str | None, str | None]:
+    """Load email and password from auth.yaml.
+
+    Returns (email, password); either may be None if not set in the file.
+    The password is optional here: ``lahella login`` prompts for it when
+    missing so it never has to be stored on disk.
+    """
     yaml = YAML()
     with open(AUTH_FILE) as f:
         config = yaml.load(f)
     auth = config.get("auth", {})
-    email = auth.get("email")
-    password = auth.get("password")
-    if not email or not password:
-        print("Error: email and password must be set in auth.yaml")
-        sys.exit(1)
-    return email, password
+    return auth.get("email"), auth.get("password")
 
 
 def update_cookies(cookies: str) -> None:
@@ -47,10 +46,8 @@ def update_cookies(cookies: str) -> None:
     print(f"Updated {AUTH_FILE}")
 
 
-def login() -> None:
-    """Perform login and extract cookies."""
-    email, password = load_credentials()
-
+def login(email: str, password: str) -> None:
+    """Perform login and extract cookies, writing them to auth.yaml."""
     print(f"Logging in as {email}...")
 
     with sync_playwright() as p:
@@ -63,7 +60,7 @@ def login() -> None:
 
         page.fill('input[name="username"]', email)
         page.fill('input[name="password"]', password)
-        page.click('button[type="submit"]:has-text("Kirjaudu")')
+        page.click('button[type="submit"]')
 
         try:
             page.wait_for_url(lambda url: "login" not in url, timeout=30000)
@@ -100,7 +97,3 @@ def login() -> None:
         else:
             print("Warning: No auth cookies found. Login may have failed.")
             sys.exit(1)
-
-
-if __name__ == "__main__":
-    login()

@@ -395,3 +395,31 @@ class TestDefaultsStructure:
         assert "course_summary" in defaults["text"]
         assert "course_description" in defaults["text"]
 
+
+class TestValuesMatchWithUnorderableLists:
+    """_values_match should not raise on lists of dicts and should be order-independent."""
+
+    def test_lists_of_dicts_in_same_order_match(self, tmp_path):
+        matcher = TemplateMatcher(tmp_path / "nonexistent.yaml")
+        val1 = [{"a": 1}, {"b": 2}]
+        val2 = [{"a": 1}, {"b": 2}]
+        assert matcher._values_match(val1, val2) is True
+
+    def test_lists_of_dicts_in_different_order_match(self, tmp_path):
+        matcher = TemplateMatcher(tmp_path / "nonexistent.yaml")
+        val1 = [{"a": 1}, {"b": 2}]
+        val2 = [{"b": 2}, {"a": 1}]
+        assert matcher._values_match(val1, val2) is True
+
+    def test_lists_of_dicts_that_differ_do_not_match(self, tmp_path):
+        matcher = TemplateMatcher(tmp_path / "nonexistent.yaml")
+        val1 = [{"a": 1}, {"b": 2}]
+        val2 = [{"a": 1}, {"b": 3}]
+        assert matcher._values_match(val1, val2) is False
+
+    def test_lists_of_dicts_different_lengths_do_not_match(self, tmp_path):
+        matcher = TemplateMatcher(tmp_path / "nonexistent.yaml")
+        val1 = [{"a": 1}]
+        val2 = [{"a": 1}, {"b": 2}]
+        assert matcher._values_match(val1, val2) is False
+

@@ -2,23 +2,15 @@
 """
 Create a course listing on lahella.fi using their API.
 
-Usage:
-    python create_course.py events.yaml [--course TITLE]
-
-The user must be logged in via browser and provide auth cookies in auth.yaml.
+Library functions backing the ``lahella create`` subcommand. The user must be
+authenticated (run ``lahella login``) so that auth cookies are in auth.yaml.
 """
 
-import argparse
-import json
 import mimetypes
-import sys
 from pathlib import Path
 
 import httpx
 from ruamel.yaml import YAML
-
-from .auth_helper import get_authenticated_session, load_auth_config
-from .update_payload import build_payload
 
 
 BASE_URL = "https://hallinta.lahella.fi"
@@ -121,98 +113,3 @@ def update_activity(session: httpx.Client, activity_id: str, payload: dict) -> d
         response.raise_for_status()
 
     return response.json()
-
-
-def main():
-    parser = argparse.ArgumentParser(
-        description="Create a course listing on lahella.fi"
-    )
-    parser.add_argument(
-        "config",
-        type=Path,
-        nargs="?",
-        default=Path(__file__).parent / "events.yaml",
-        help="Path to YAML configuration file (default: events.yaml)",
-    )
-    parser.add_argument(
-        "--course", "-c",
-        type=str,
-        help="Course title to create (partial match)",
-    )
-    parser.add_argument(
-        "--list", "-l",
-        action="store_true",
-        help="List all available courses",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Print the payload without sending it",
-    )
-    args = parser.parse_args()
-
-    if not args.config.exists():
-        print(f"Error: Config file not found: {args.config}")
-        sys.exit(1)
-
-    config = load_courses(args.config)
-
-    if args.list:
-        list_courses(config)
-        return
-
-    if not args.course:
-        print("Error: Please specify a course with --course TITLE")
-        print()
-        list_courses(config)
-        sys.exit(1)
-
-    course = get_course_by_title(config, args.course)
-    if not course:
-        print(f"Error: No course found matching '{args.course}'")
-        print()
-        list_courses(config)
-        sys.exit(1)
-
-    assert course is not None  # type narrowing: sys.exit() above never returns
-
-    print(f"Creating course: {course['title']['fi']}")
-
-    auth = load_auth_config()
-    session = get_authenticated_session(auto_refresh=True)
-    session.headers.update({
-        "Referer": f"{BASE_URL}/activities?_key=new&type=hobby",
-    })
-
-    if args.dry_run:
-        print("Authentication successful!\n")
-
-    photo_id = None
-    image_config = course.get("image", {})
-    if image_config.get("path"):
-        image_path = args.config.parent / image_config["path"]
-        if image_path.exists():
-            if args.dry_run:
-                print(f"Would upload image: {image_path}")
-                photo_id = "DRY_RUN_PHOTO_ID"
-            else:
-                photo_id = upload_image_for_course(session, auth, image_path)
-        else:
-            print(f"Warning: Image not found: {image_path}")
-
-    payload = build_payload(course, auth["group_id"], photo_id)
-
-    if args.dry_run:
-        print("\n=== DRY RUN - Would send this payload ===\n")
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
-        return
-
-    print("Creating activity...")
-    result = create_activity(session, payload)
-
-    print(f"\nSuccess! Activity created with ID: {result.get('_key')}")
-    print(f"View at: {BASE_URL}/activities?_key={result.get('_key')}")
-
-
-if __name__ == "__main__":
-    main()

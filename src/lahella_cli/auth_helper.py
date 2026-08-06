@@ -31,7 +31,7 @@ def load_auth_config() -> dict:
     auth = config.get("auth", {})
     if not auth.get("cookies"):
         print("Error: No cookies found in auth.yaml")
-        print("Run login.py first to authenticate.")
+        print("Run `lahella login` first to authenticate.")
         sys.exit(1)
 
     return auth
@@ -151,27 +151,9 @@ def get_authenticated_session(auto_refresh: bool = True) -> httpx.Client:
                     session.cookies.clear()
                     session.cookies.update(cookies)
                 else:
-                    print("Token refresh failed. Please run login.py to re-authenticate.")
+                    print("Token refresh failed. Please run `lahella login` to re-authenticate.")
                     sys.exit(1)
         except Exception as e:
             print(f"Warning: Could not test authentication: {e}")
 
     return session
-
-
-def main():
-    print("Testing authentication...")
-    session = get_authenticated_session()
-
-    response = session.get(f"{BASE_URL}/v1/activities", params={"limit": 1})
-    print(f"Status: {response.status_code}")
-
-    if response.status_code == 200:
-        print("Authentication successful!")
-    else:
-        print("Authentication failed!")
-        sys.exit(1)
-
-
-if __name__ == "__main__":
-    main()

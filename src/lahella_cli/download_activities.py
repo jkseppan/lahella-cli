@@ -2,15 +2,10 @@
 """
 Download existing activities from hallinta.lahella.fi.
 
-Usage:
-    uv run download_activities.py                # List all activities
-    uv run download_activities.py --json         # Output as JSON
-    uv run download_activities.py --yaml         # Output as YAML
-    uv run download_activities.py --id 12345     # Get single activity by ID
+Library functions backing the ``lahella list`` and ``lahella download``
+subcommands.
 """
 
-import argparse
-import json
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -19,11 +14,11 @@ from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq, merge_attrib
 from ruamel.yaml.mergevalue import MergeValue
 
-from .auth_helper import get_authenticated_session, load_auth_config, BASE_URL
+from .auth_helper import BASE_URL
 from .field_mapping import Transformer, html_texts_equal
 
 
-EVENTS_FILE = Path(__file__).parent / "events.yaml"
+EVENTS_FILE = Path("events.yaml")
 
 
 class TemplateMatcher:
@@ -123,8 +118,21 @@ class TemplateMatcher:
         if isinstance(val1, (list, CommentedSeq)) and isinstance(val2, (list, CommentedSeq)):
             if len(val1) != len(val2):
                 return False
-            # Try set comparison for hashable items, fall back to order-independent comparison
-            return sorted(val1) == sorted(val2)
+            try:
+                return sorted(val1) == sorted(val2)
+            except TypeError:
+                # Items are unorderable (e.g. dicts); fall back to an
+                # order-independent element-wise match.
+                # ponytail: O(n²), fine for small lists
+                used = [False] * len(val2)
+                for item1 in val1:
+                    for i, item2 in enumerate(val2):
+                        if not used[i] and self._values_match(item1, item2):
+                            used[i] = True
+                            break
+                    else:
+                        return False
+                return True
         return val1 == val2
 
     def try_match_any_anchor(self, value) -> CommentedMap | None:
@@ -438,88 +446,23 @@ def apply_template_matching(events: list, matcher: TemplateMatcher) -> tuple[Com
     return defaults, processed_events
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description="Download activities from hallinta.lahella.fi"
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        help="Output raw API response as JSON",
-    )
-    parser.add_argument(
-        "--yaml",
-        action="store_true",
-        help="Output in YAML format (matching events.yaml schema)",
-    )
-    parser.add_argument(
-        "--id",
-        type=str,
-        help="Fetch a single activity by its ID",
-    )
-    parser.add_argument(
-        "--output", "-o",
-        type=Path,
-        help="Output file (default: stdout)",
-    )
-    parser.add_argument(
-        "--templates", "-t",
-        type=Path,
-        default=EVENTS_FILE,
-        help="YAML file with defaults/templates for matching (default: events.yaml)",
-    )
-    args = parser.parse_args()
+def build_yaml_document(activities: list, templates: Path) -> str:
+    """Convert activities to a YAML document string (matching events.yaml schema)."""
+    import io
 
-    auth = load_auth_config()
-    session = get_authenticated_session(auto_refresh=True)
-    group_id = auth["group_id"]
+    events = [convert_activity_to_yaml_schema(a) for a in activities]
+    matcher = TemplateMatcher(templates)
+    defaults, processed_events = apply_template_matching(events, matcher)
 
-    if args.id:
-        print(f"Fetching activity {args.id}...", file=sys.stderr)
-        activities = [fetch_activity_by_id(session, args.id)]
-    else:
-        print(f"Fetching activities for group {group_id}...", file=sys.stderr)
-        activities = fetch_all_activities(session, group_id)
+    result = CommentedMap()
+    result["$schema"] = "https://jks.iki.fi/schemas/lahella-courses.json"
+    result["defaults"] = defaults
+    result[matcher.events_key] = processed_events
 
-    print(f"Downloaded {len(activities)} activities.", file=sys.stderr)
+    yaml = YAML()
+    yaml.default_flow_style = False
+    yaml.indent(mapping=2, sequence=4, offset=2)
 
-    if args.json:
-        output = json.dumps(activities, indent=2, ensure_ascii=False)
-    elif args.yaml:
-        events = [convert_activity_to_yaml_schema(a) for a in activities]
-        matcher = TemplateMatcher(args.templates)
-        defaults, processed_events = apply_template_matching(events, matcher)
-
-        result = CommentedMap()
-        result["$schema"] = "./schema.json"
-        result["defaults"] = defaults
-        result[matcher.events_key] = processed_events
-
-        yaml = YAML()
-        yaml.default_flow_style = False
-        yaml.indent(mapping=2, sequence=4, offset=2)
-
-        if args.output:
-            with open(args.output, "w") as f:
-                yaml.dump(result, f)
-            print(f"Wrote {len(events)} events to {args.output}", file=sys.stderr)
-            return
-        else:
-            import io
-            stream = io.StringIO()
-            yaml.dump(result, stream)
-            output = stream.getvalue()
-    else:
-        list_activities(activities)
-        return
-
-    if args.output:
-        with open(args.output, "w") as f:
-            f.write(output)
-        print(f"Wrote output to {args.output}", file=sys.stderr)
-    else:
-        print(output)
-
-
-if __name__ == "__main__":
-    main()
+    stream = io.StringIO()
+    yaml.dump(result, stream)
+    return stream.getvalue()
