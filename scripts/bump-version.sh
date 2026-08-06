@@ -24,10 +24,10 @@ fi
 echo "Bumping version to $VERSION..."
 
 # Update pyproject.toml
-sed -i '' "s/^version = \".*\"/version = \"$VERSION\"/" pyproject.toml
+sed -i.bak "s/^version = \".*\"/version = \"$VERSION\"/" pyproject.toml && rm -f pyproject.toml.bak
 
 # Update __init__.py
-sed -i '' "s/^__version__ = \".*\"/__version__ = \"$VERSION\"/" src/lahella_cli/__init__.py
+sed -i.bak "s/^__version__ = \".*\"/__version__ = \"$VERSION\"/" src/lahella_cli/__init__.py && rm -f src/lahella_cli/__init__.py.bak
 
 # Update uv.lock
 uv sync
