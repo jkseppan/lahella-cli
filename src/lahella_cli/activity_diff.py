@@ -6,6 +6,11 @@ This module compares activities to detect meaningful differences,
 handling HTML content semantically and treating certain arrays as sets.
 """
 
+import difflib
+import os
+import re
+import sys
+import textwrap
 from dataclasses import dataclass
 from typing import Any
 
@@ -277,27 +282,169 @@ def diff_activities(
     return diffs
 
 
-def format_diffs(diffs: list[FieldDiff]) -> str:
+# ANSI color codes used when colorized output is enabled.
+_RESET = "\033[0m"
+_BOLD = "\033[1m"
+_CYAN = "\033[36m"
+_GREEN = "\033[32m"
+_RED = "\033[31m"
+
+# Values shorter than this keep the compact "server:"/"local:" two-line form;
+# longer strings get a word-level inline diff instead.
+SHORT_VALUE_THRESHOLD = 60
+
+# Target width (in columns) for wrapped word-diff output. Text is indented by
+# 6 spaces, so keep the wrap width comfortably under ~100 total columns.
+_DIFF_WRAP_WIDTH = 94
+
+_DEL_TOKEN_RE = re.compile(r"\[-(.*?)-\]")
+_INS_TOKEN_RE = re.compile(r"\{\+(.*?)\+\}")
+
+
+def _should_use_color(color: bool | None) -> bool:
+    """Resolve the effective color setting: explicit override, else auto-detect."""
+    if color is not None:
+        return color
+    if os.environ.get("NO_COLOR"):
+        return False
+    return sys.stdout.isatty()
+
+
+def _colorize(text: str, code: str, enabled: bool) -> str:
+    """Wrap text in an ANSI color code, unless coloring is disabled."""
+    if not enabled or not code:
+        return text
+    return f"{code}{text}{_RESET}"
+
+
+def format_diffs(diffs: list[FieldDiff], color: bool | None = None) -> str:
     """
     Format a list of diffs for display to users.
 
-    Returns a human-readable string showing what changed.
+    Args:
+        diffs: List of FieldDiff objects, as produced by diff_activities().
+        color: True/False force colorized output on/off. None (default)
+            auto-detects based on sys.stdout.isatty() (and respects the
+            NO_COLOR environment variable).
+
+    Returns a human-readable string showing what changed. Applying the diff
+    (e.g. via --apply) pushes the "local" values to the server, so "local"
+    is what the activity will become and "server" is what it currently is.
     """
     if not diffs:
         return "No changes detected."
 
+    enabled = _should_use_color(color)
     lines = []
     for diff in diffs:
+        path_str = _colorize(diff.path, _BOLD + _CYAN, enabled)
         if diff.server_value is None:
-            lines.append(f"  + {diff.path}: {_format_value(diff.local_value)}")
+            marker = _colorize("+", _GREEN, enabled)
+            value = _colorize(_format_value(diff.local_value), _GREEN, enabled)
+            lines.append(f"  {marker} {path_str}: {value}")
         elif diff.local_value is None:
-            lines.append(f"  - {diff.path}: {_format_value(diff.server_value)}")
+            marker = _colorize("-", _RED, enabled)
+            value = _colorize(_format_value(diff.server_value), _RED, enabled)
+            lines.append(f"  {marker} {path_str}: {value}")
         else:
-            lines.append(f"  ~ {diff.path}:")
-            lines.append(f"      server: {_format_value(diff.server_value)}")
-            lines.append(f"      local:  {_format_value(diff.local_value)}")
+            marker = _colorize("~", _CYAN, enabled)
+            lines.append(f"  {marker} {path_str}:")
+            lines.extend(_format_changed_value(diff.local_value, diff.server_value, enabled))
 
     return "\n".join(lines)
+
+
+def _format_changed_value(local_value: Any, server_value: Any, enabled: bool) -> list[str]:
+    """Render the body of a '~' (changed) diff entry, choosing the best display form."""
+    if (
+        isinstance(local_value, str)
+        and isinstance(server_value, str)
+        and (len(local_value) > SHORT_VALUE_THRESHOLD or len(server_value) > SHORT_VALUE_THRESHOLD)
+    ):
+        return _format_text_diff(server_value, local_value, enabled)
+
+    if isinstance(local_value, list) and isinstance(server_value, list):
+        list_diff = _format_list_diff(local_value, server_value, enabled)
+        if list_diff is not None:
+            return list_diff
+
+    server_str = _colorize(_format_value(server_value), _RED, enabled)
+    local_str = _colorize(_format_value(local_value), _GREEN, enabled)
+    return [
+        f"      server: {server_str}",
+        f"      local:  {local_str}",
+    ]
+
+
+def _format_list_diff(
+    local_value: list, server_value: list, enabled: bool
+) -> list[str] | None:
+    """
+    Render list diffs as one-per-line added/removed entries (set difference).
+
+    Returns None if the list items aren't hashable (falls back to the
+    compact server/local form) or if there's no actual set difference to show
+    (e.g. only ordering differs, in which case the caller shouldn't have
+    treated this as a diff, but we defensively fall back anyway).
+    """
+    try:
+        local_set = set(local_value)
+        server_set = set(server_value)
+    except TypeError:
+        return None
+
+    removed = [v for v in server_value if v not in local_set]
+    added = [v for v in local_value if v not in server_set]
+
+    if not removed and not added:
+        return None
+
+    lines = []
+    for value in removed:
+        marker = _colorize("-", _RED, enabled)
+        lines.append(f"      {marker} {_colorize(repr(value), _RED, enabled)}")
+    for value in added:
+        marker = _colorize("+", _GREEN, enabled)
+        lines.append(f"      {marker} {_colorize(repr(value), _GREEN, enabled)}")
+    return lines
+
+
+def _format_text_diff(server_text: str, local_text: str, enabled: bool) -> list[str]:
+    """
+    Render a word-level inline diff between two long text values.
+
+    Deletions (present on server, removed locally) are shown as [-word-] in
+    red; insertions (new in local) are shown as {+word+} in green. The result
+    is soft-wrapped to a readable width.
+    """
+    server_words = server_text.split()
+    local_words = local_text.split()
+
+    matcher = difflib.SequenceMatcher(None, server_words, local_words)
+    tokens: list[str] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            tokens.extend(server_words[i1:i2])
+            continue
+        if tag in ("delete", "replace"):
+            tokens.extend(f"[-{word}-]" for word in server_words[i1:i2])
+        if tag in ("insert", "replace"):
+            tokens.extend(f"{{+{word}+}}" for word in local_words[j1:j2])
+
+    joined = " ".join(tokens)
+    wrapped_lines = textwrap.wrap(joined, width=_DIFF_WRAP_WIDTH) or [""]
+
+    result = []
+    for line in wrapped_lines:
+        if enabled:
+            line = _DEL_TOKEN_RE.sub(
+                lambda m: _colorize(f"[-{m.group(1)}-]", _RED, True), line
+            )
+            line = _INS_TOKEN_RE.sub(
+                lambda m: _colorize(f"{{+{m.group(1)}+}}", _GREEN, True), line
+            )
+        result.append(f"      {line}")
+    return result
 
 
 def _format_value(value: Any) -> str:

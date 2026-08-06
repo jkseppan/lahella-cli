@@ -258,11 +258,11 @@ class TestIgnoreMetadata:
 
 
 class TestFormatDiffs:
-    """Tests for format_diffs() function."""
+    """Tests for format_diffs() function. Uses color=False for stable assertions."""
 
     def test_no_diffs(self):
         """Empty diff list should return appropriate message."""
-        result = format_diffs([])
+        result = format_diffs([], color=False)
 
         assert result == "No changes detected."
 
@@ -274,7 +274,7 @@ class TestFormatDiffs:
             server_value=None,
         )]
 
-        result = format_diffs(diffs)
+        result = format_diffs(diffs, color=False)
 
         assert "+ summary.fi" in result
         assert "New summary" in result
@@ -287,20 +287,20 @@ class TestFormatDiffs:
             server_value="Old summary",
         )]
 
-        result = format_diffs(diffs)
+        result = format_diffs(diffs, color=False)
 
         assert "- summary.fi" in result
         assert "Old summary" in result
 
-    def test_changed_field(self):
-        """Changed fields should show ~ prefix with both values."""
+    def test_changed_field_short_value(self):
+        """Changed short fields should show ~ prefix with compact server/local form."""
         diffs = [FieldDiff(
             path="title.fi",
             local_value="New",
             server_value="Old",
         )]
 
-        result = format_diffs(diffs)
+        result = format_diffs(diffs, color=False)
 
         assert "~ title.fi" in result
         assert "server:" in result
@@ -308,8 +308,8 @@ class TestFormatDiffs:
         assert "New" in result
         assert "Old" in result
 
-    def test_truncates_long_values(self):
-        """Long string values should be truncated."""
+    def test_truncates_long_values_for_add_remove(self):
+        """Long string values on a pure add/remove should be truncated."""
         long_value = "A" * 100
         diffs = [FieldDiff(
             path="description.fi",
@@ -317,10 +317,104 @@ class TestFormatDiffs:
             server_value=None,
         )]
 
-        result = format_diffs(diffs)
+        result = format_diffs(diffs, color=False)
 
         assert "..." in result
         assert len(result) < 200
+
+    def test_no_color_by_default_when_not_tty(self):
+        """format_diffs() without color arg should not emit ANSI codes under pytest (not a tty)."""
+        diffs = [FieldDiff(path="title.fi", local_value="New", server_value="Old")]
+
+        result = format_diffs(diffs)
+
+        assert "\033[" not in result
+
+    def test_color_true_forces_ansi_codes(self):
+        """color=True should force ANSI escape codes even when not a tty."""
+        diffs = [FieldDiff(path="title.fi", local_value="New", server_value="Old")]
+
+        result = format_diffs(diffs, color=True)
+
+        assert "\033[" in result
+
+    def test_word_level_diff_for_long_changed_string(self):
+        """Long changed string values should render a word-level inline diff."""
+        server_value = (
+            "<p>This is a fairly long description of the activity that exceeds "
+            "sixty characters easily.</p>"
+        )
+        local_value = (
+            "<p>This is a fairly long description of the event that exceeds "
+            "sixty characters easily and has more text.</p>"
+        )
+        diffs = [FieldDiff(
+            path="description.fi",
+            local_value=local_value,
+            server_value=server_value,
+        )]
+
+        result = format_diffs(diffs, color=False)
+
+        # word-level diff markers, not raw reprs of the whole string
+        assert "[-activity-]" in result
+        assert "{+event+}" in result
+        assert "[-" in result and "-]" in result
+        assert "{+" in result and "+}" in result
+        # unchanged words should appear plainly (not bracketed)
+        assert "This is a fairly long description" in result
+        # should not fall back to the old truncated-repr form
+        assert "server:" not in result
+        assert "local:" not in result
+
+    def test_short_values_keep_compact_form_even_with_word_diff_available(self):
+        """Values under the threshold should keep the old two-line compact form."""
+        diffs = [FieldDiff(
+            path="title.fi",
+            local_value="New title here",
+            server_value="Old title here",
+        )]
+
+        result = format_diffs(diffs, color=False)
+
+        assert "server:" in result
+        assert "local:" in result
+        assert "[-" not in result
+        assert "{+" not in result
+
+    def test_list_diff_shows_added_and_removed_items(self):
+        """Changed list fields should show set-difference added/removed items, not full reprs."""
+        diffs = [FieldDiff(
+            path="categories.themes",
+            local_value=["ht_urheilu", "ht_taide"],
+            server_value=["ht_urheilu", "ht_hyvinvointi"],
+        )]
+
+        result = format_diffs(diffs, color=False)
+
+        assert "~ categories.themes" in result
+        assert "- 'ht_hyvinvointi'" in result
+        assert "+ 'ht_taide'" in result
+        # unchanged item should not be listed as added or removed
+        assert "'ht_urheilu'" not in result
+
+    def test_no_color_env_var_disables_color_even_when_forced_default(self):
+        """NO_COLOR env var should disable color when color=None (auto-detect)."""
+        import os
+
+        diffs = [FieldDiff(path="title.fi", local_value="New", server_value="Old")]
+
+        old = os.environ.get("NO_COLOR")
+        os.environ["NO_COLOR"] = "1"
+        try:
+            result = format_diffs(diffs)
+        finally:
+            if old is None:
+                os.environ.pop("NO_COLOR", None)
+            else:
+                os.environ["NO_COLOR"] = old
+
+        assert "\033[" not in result
 
 
 class TestEdgeCases:
