@@ -24,6 +24,7 @@ from lahella_cli.download_activities import (
 from lahella_cli.create_course import (
     load_courses,
     get_course_by_title,
+    list_courses,
     create_activity,
     update_activity,
     upload_image_for_course,
@@ -526,6 +527,16 @@ class TestLoadCourses:
 
 class TestGetCourseByTitle:
     """Tests for get_course_by_title()."""
+
+    def test_english_only_title(self, capsys):
+        """English-only courses are found by title and listed by name."""
+        course = {"title": {"en": "Data science meetup"}}
+        config = {"events": [{"title": {"fi": "Jooga"}}, course]}
+
+        assert get_course_by_title(config, "data science meetup") is course
+        assert get_course_by_title(config, "science") is course
+        list_courses(config)
+        assert "2. Data science meetup" in capsys.readouterr().out
 
     def test_exact_match(self, sample_events_yaml):
         """Test finding course by exact title."""

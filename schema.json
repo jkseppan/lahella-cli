@@ -58,8 +58,17 @@
           "type": "string"
         }
       },
-      "required": [
-        "fi"
+      "anyOf": [
+        {
+          "required": [
+            "fi"
+          ]
+        },
+        {
+          "required": [
+            "en"
+          ]
+        }
       ]
     },
     "richTextHtml": {
