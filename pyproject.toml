@@ -17,6 +17,7 @@ dependencies = [
     "click>=8.1",
     "filelock>=3.16.0",
     "httpx>=0.28.1",
+    "jsonschema>=4.23",
     "playwright>=1.57.0",
     "ruamel-yaml>=0.18.17",
 ]
@@ -62,4 +63,5 @@ build-backend = "uv_build"
 
 [tool.ty.src]
 # Exclude test files - type errors there would just cause test failures anyway
-exclude = ["tests/test_*.py"]
+# and scripts declare their own dependencies.
+exclude = ["tests/test_*.py", "scripts"]

@@ -20,6 +20,7 @@ from .field_mapping import (
     REGISTRATION_MAPPINGS,
     LOCATION_MAPPINGS,
     SCHEDULE_MAPPINGS,
+    LOCALES,
 )
 
 
@@ -37,16 +38,15 @@ class FieldDiff:
 
 # Fields where HTML content should be compared semantically
 HTML_FIELDS = {
-    "summary.fi",
-    "summary.en",
-    "description.fi",
-    "description.en",
-    "pricing.info.fi",
-    "pricing.info.en",
-    "registration.info.fi",
-    "registration.info.en",
-    "location.summary.fi",
-    "location.summary.en",
+    f"{field}.{loc}"
+    for field in (
+        "summary",
+        "description",
+        "pricing.info",
+        "registration.info",
+        "location.summary",
+    )
+    for loc in LOCALES
 }
 
 # Fields where arrays should be compared as sets (order doesn't matter)
@@ -58,7 +58,12 @@ SET_FIELDS = {
     "demographics.gender",
     "location.regions",
     "location.accessibility",
+    "regions",
+    "schedule.exclude",
 }
+
+# In activities with several places the same fields sit below "channels[n].".
+_CHANNEL_PREFIX = re.compile(r"^channels\[\d+\]\.")
 
 
 def _build_default_values() -> dict[str, Any]:
@@ -89,6 +94,7 @@ def _compare_values(
     Returns True if values are equivalent, False if different.
     Applies default values when local_val is None and a default exists.
     """
+    path = _CHANNEL_PREFIX.sub("", path)
     if local_val is None and path in DEFAULT_VALUES:
         local_val = DEFAULT_VALUES[path]
 

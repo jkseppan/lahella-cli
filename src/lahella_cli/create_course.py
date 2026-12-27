@@ -7,6 +7,7 @@ authenticated (run ``lahella login``) so that auth cookies are in auth.yaml.
 """
 
 import mimetypes
+import sys
 from pathlib import Path
 
 import httpx
@@ -40,35 +41,37 @@ def upload_image_for_course(session: httpx.Client, auth: dict, image_path: Path)
 
     response.raise_for_status()
     result = response.json()
-    print(f"Uploaded image: {result.get('_key', 'unknown')}")
+    print(f"Uploaded {image_path} as {result.get('_key', 'unknown')}", file=sys.stderr)
     return result["_key"]
+
+
+class ServerRefusedError(Exception):
+    """The server did not accept a request."""
+
+
+def _checked(response: httpx.Response, action: str) -> dict:
+    """Return the response body, or raise if the server reports a problem.
+
+    Like the website, also look for a failure reported in the body: the API
+    can answer with {"kind": "Status", "status": "Failure"}.
+    """
+    if response.status_code != 200:
+        print(f"Error {action} activity: {response.status_code}", file=sys.stderr)
+        print(response.text, file=sys.stderr)
+        response.raise_for_status()
+    result = response.json()
+    if result.get("status") in ("Failure", "Timeout"):
+        raise ServerRefusedError(result.get("message") or result["status"])
+    return result
 
 
 def create_activity(session: httpx.Client, payload: dict) -> dict:
     """Create the activity via API."""
-    url = f"{BASE_URL}/v1/activities"
-    headers = {"Content-Type": "application/json"}
-
-    response = session.post(url, json=payload, headers=headers)
-
-    if response.status_code != 200:
-        print(f"Error creating activity: {response.status_code}")
-        print(response.text)
-        response.raise_for_status()
-
-    return response.json()
+    response = session.post(f"{BASE_URL}/v1/activities", json=payload)
+    return _checked(response, "creating")
 
 
 def update_activity(session: httpx.Client, activity_id: str, payload: dict) -> dict:
     """Update an existing activity via API."""
-    url = f"{BASE_URL}/v1/activities/{activity_id}"
-    headers = {"Content-Type": "application/json"}
-
-    response = session.put(url, json=payload, headers=headers)
-
-    if response.status_code != 200:
-        print(f"Error updating activity: {response.status_code}")
-        print(response.text)
-        response.raise_for_status()
-
-    return response.json()
+    response = session.put(f"{BASE_URL}/v1/activities/{activity_id}", json=payload)
+    return _checked(response, "updating")

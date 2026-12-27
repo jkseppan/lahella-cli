@@ -1,39 +1,19 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://jks.iki.fi/schemas/lahella-courses.json",
-  "title": "Lähellä.fi Hobbies Configuration",
+  "$id": "https://raw.githubusercontent.com/jkseppan/lahella-cli/master/src/lahella_cli/schema.json",
+  "title": "Lähellä.fi activities",
   "description": "Reverse engineered schema for managing hobbies on lahella.fi",
   "type": "object",
   "required": [
     "events"
   ],
   "properties": {
+    "$schema": {
+      "type": "string"
+    },
     "defaults": {
       "type": "object",
-      "description": "Shared default values (use as YAML anchors)",
-      "properties": {
-        "course": {
-          "$ref": "#/$defs/courseDefaults"
-        },
-        "location": {
-          "$ref": "#/$defs/locationDefaults"
-        },
-        "schedule": {
-          "$ref": "#/$defs/scheduleDefaults"
-        },
-        "pricing": {
-          "$ref": "#/$defs/pricing"
-        },
-        "registration": {
-          "$ref": "#/$defs/registrationDefaults"
-        },
-        "image": {
-          "$ref": "#/$defs/image"
-        },
-        "contacts": {
-          "$ref": "#/$defs/contacts"
-        }
-      }
+      "description": "Free-form place for YAML anchors (&name). Only `events` is sent to the server."
     },
     "events": {
       "type": "array",
@@ -58,18 +38,8 @@
           "type": "string"
         }
       },
-      "anyOf": [
-        {
-          "required": [
-            "fi"
-          ]
-        },
-        {
-          "required": [
-            "en"
-          ]
-        }
-      ]
+      "additionalProperties": false,
+      "minProperties": 1
     },
     "richTextHtml": {
       "type": "string",
@@ -118,8 +88,11 @@
         }
       },
       "required": [
-        "postal_code"
-      ]
+        "postal_code",
+        "city",
+        "state"
+      ],
+      "additionalProperties": false
     },
     "weeklySchedule": {
       "type": "object",
@@ -137,45 +110,26 @@
         },
         "start_time": {
           "type": "string",
-          "pattern": "^[0-2][0-9]:[0-5][0-9]$",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
           "description": "HH:MM format (24-hour)"
         },
         "end_time": {
           "type": "string",
-          "pattern": "^[0-2][0-9]:[0-5][0-9]$",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
           "description": "HH:MM format (24-hour)"
         }
-      }
-    },
-    "eventType": {
-      "type": "string",
-      "enum": [
-        "1",
-        "2",
-        "3",
-        "4"
-      ],
-      "description": "1=single event, 2=recurring on specific days, 3=date range (continuous), 4=weekly recurring with daySpecificTimes"
+      },
+      "additionalProperties": false
     },
     "recurrencePeriod": {
       "type": "string",
-      "enum": [
-        "P1D",
-        "P1W",
-        "P2W",
-        "P1M"
-      ],
-      "description": "P1D=daily (for date ranges), P1W=weekly, P2W=bi-weekly, P1M=monthly"
-    },
-    "recurrenceGap": {
-      "type": "string",
+      "description": "P1W = every week, P2W = every second week, up to P4W.",
       "enum": [
         "P1W",
         "P2W",
         "P3W",
         "P4W"
-      ],
-      "description": "Gap between occurrences. P2W with period P1W = every other week"
+      ]
     },
     "schedule": {
       "type": "object",
@@ -183,29 +137,18 @@
         "start_date": {
           "type": "string",
           "format": "date",
-          "description": "YYYY-MM-DD"
+          "description": "YYYY-MM-DD",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
         },
         "end_date": {
           "type": "string",
           "format": "date",
-          "description": "YYYY-MM-DD"
+          "description": "Last day of the recurrence (inclusive). For a one-off event only needed if it ends on a later day.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
         },
         "timezone": {
           "type": "string",
           "default": "Europe/Helsinki"
-        },
-        "event_type": {
-          "$ref": "#/$defs/eventType",
-          "default": "4",
-          "description": "Type of schedule. Most common: 4 (weekly recurring)"
-        },
-        "recurrence_period": {
-          "$ref": "#/$defs/recurrencePeriod",
-          "default": "P1W"
-        },
-        "recurrence_gap": {
-          "$ref": "#/$defs/recurrenceGap",
-          "description": "Optional gap for bi-weekly etc. Use P2W with period P1W for every other week"
         },
         "period": {
           "$ref": "#/$defs/recurrencePeriod",
@@ -217,29 +160,32 @@
           "items": {
             "$ref": "#/$defs/weeklySchedule"
           },
-          "description": "Day-specific times for recurring events (event_type 2 or 4)"
+          "description": "Day-specific times for recurring events (event_type 2 or 4)",
+          "minItems": 1
         },
         "exclude": {
           "type": "array",
           "items": {
             "type": "string",
-            "format": "date"
+            "format": "date",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
           },
           "description": "Dates to exclude (YYYY-MM-DD)"
         },
         "date": {
           "type": "string",
           "format": "date",
-          "description": "One-off event date (YYYY-MM-DD). Use with start_time/end_time; server event type 1"
+          "description": "One-off event date (YYYY-MM-DD). Use with start_time/end_time; server event type 1",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
         },
         "start_time": {
           "type": "string",
-          "pattern": "^[0-2][0-9]:[0-5][0-9]$",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
           "description": "One-off event start (HH:MM, 24-hour)"
         },
         "end_time": {
           "type": "string",
-          "pattern": "^[0-2][0-9]:[0-5][0-9]$",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
           "description": "One-off event end (HH:MM, 24-hour)"
         }
       },
@@ -258,28 +204,8 @@
             "weekly"
           ]
         }
-      ]
-    },
-    "scheduleDefaults": {
-      "type": "object",
-      "properties": {
-        "timezone": {
-          "type": "string",
-          "default": "Europe/Helsinki"
-        },
-        "event_type": {
-          "$ref": "#/$defs/eventType",
-          "default": "4"
-        },
-        "recurrence_period": {
-          "$ref": "#/$defs/recurrencePeriod",
-          "default": "P1W"
-        },
-        "period": {
-          "$ref": "#/$defs/recurrencePeriod",
-          "default": "P1W"
-        }
-      }
+      ],
+      "additionalProperties": false
     },
     "accessibilityOption": {
       "type": "string",
@@ -299,7 +225,8 @@
         "place",
         "online",
         "phone",
-        "hybrid"
+        "www",
+        "email"
       ],
       "description": "place=physical location, online=virtual/web, phone=phone-based, hybrid=combination"
     },
@@ -327,52 +254,22 @@
         },
         "phone": {
           "type": "string",
-          "description": "Phone number for phone-based channels"
+          "description": "Phone number of a phone activity (type: phone)."
         },
         "www": {
           "type": "string",
           "format": "uri",
-          "description": "Website URL for online channels"
-        }
-      }
-    },
-    "locationDefaults": {
-      "type": "object",
-      "properties": {
-        "type": {
-          "$ref": "#/$defs/channelType",
-          "default": "place"
+          "description": "Address of an online activity (type: online)."
         },
         "regions": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/regionOption"
-          }
-        },
-        "accessibility": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/accessibilityOption"
-          }
-        },
-        "address": {
-          "type": "object",
-          "properties": {
-            "city": {
-              "type": "string"
-            },
-            "state": {
-              "type": "string"
-            },
-            "country": {
-              "type": "string"
-            },
-            "zoom": {
-              "type": "integer"
-            }
-          }
+          },
+          "description": "Where the activity is offered. Defaults to the city of the address. With several channels, use the top-level regions instead."
         }
-      }
+      },
+      "additionalProperties": false
     },
     "pricingType": {
       "type": "string",
@@ -394,14 +291,15 @@
         "info": {
           "$ref": "#/$defs/localizedText"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "registration": {
       "type": "object",
       "properties": {
         "required": {
           "type": "boolean",
-          "default": true
+          "description": "Whether participants must register. Defaults to true if any other registration field is given, otherwise false."
         },
         "url": {
           "type": "string",
@@ -417,16 +315,8 @@
         "info": {
           "$ref": "#/$defs/localizedText"
         }
-      }
-    },
-    "registrationDefaults": {
-      "type": "object",
-      "properties": {
-        "required": {
-          "type": "boolean",
-          "default": true
-        }
-      }
+      },
+      "additionalProperties": false
     },
     "contactType": {
       "type": "string",
@@ -452,7 +342,8 @@
         "description": {
           "$ref": "#/$defs/localizedText"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "contacts": {
       "type": "object",
@@ -463,21 +354,31 @@
             "$ref": "#/$defs/contact"
           }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "image": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "pattern": "\\.(jpe?g|tiff?|png)$",
+          "pattern": "\\.([jJ][pP][eE]?[gG]|[pP][nN][gG]|[tT][iI][fF][fF]?)$",
           "description": "Path to image file relative to YAML. Max 5 MB. Allowed formats: jpeg, tif, png"
         },
         "alt": {
           "type": "string",
           "description": "Alt text for accessibility"
+        },
+        "id": {
+          "type": "string",
+          "description": "Server id of the uploaded picture. Written by the tool."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Checksum of the uploaded file, so that a changed picture is noticed. Written by the tool."
         }
-      }
+      },
+      "additionalProperties": false
     },
     "channel": {
       "type": "object",
@@ -495,7 +396,9 @@
         "registration": {
           "$ref": "#/$defs/registration"
         }
-      }
+      },
+      "additionalProperties": false,
+      "description": "One place with its own schedule and, optionally, its own registration."
     },
     "activityType": {
       "type": "string",
@@ -506,61 +409,25 @@
       ],
       "description": "hobby=harrastukset, support=tuki ja apu, voluntary=vapaaehtoistyö"
     },
-    "hobbyTheme": {
-      "type": "string",
-      "enum": [
-        "ht_digi_teknologia",
-        "ht_hyvinvointi",
-        "ht_kansainvalisyys",
-        "ht_kulttuuri",
-        "ht_kadentaidot",
-        "ht_luonto",
-        "ht_maanpuolustus",
-        "ht_pelastustoiminta",
-        "ht_urheilu",
-        "ht_uskonnot",
-        "ht_vaikuttaminen"
-      ],
-      "description": "Theme categories for hobby activities"
-    },
-    "hobbyFormat": {
-      "type": "string",
-      "enum": [
-        "hm_esitykset",
-        "hm_harrastukset",
-        "hm_kohtaamispaikka",
-        "hm_kylatoiminta",
-        "hm_leirit",
-        "hm_nayttelyt",
-        "hm_oleskelu",
-        "hm_oppaat",
-        "hm_ryhmat",
-        "hm_tilaisuudet"
-      ],
-      "description": "Format categories for hobby activities"
-    },
     "ageGroup": {
       "type": "string",
-      "enum": [
-        "any",
-        "baby",
-        "child",
-        "schoolAge",
-        "young",
-        "youngAdult",
-        "adult",
-        "elderly"
-      ],
-      "description": "Symbolic age groups. API converts to ranges: baby=0-1, child=2-6, schoolAge=7-12, young=13-17, youngAdult=18-29, adult=30-64, elderly=65+"
+      "description": "Age range in years. The website offers 0-1, 2-6, 7-12, 13-17, 18-29, 30-64 and 65-99.",
+      "pattern": "^ageGroup/range:\\d{1,3}-\\d{1,3}$",
+      "examples": [
+        "ageGroup/range:18-29",
+        "ageGroup/range:30-64",
+        "ageGroup/range:65-99"
+      ]
     },
     "gender": {
       "type": "string",
       "enum": [
-        "gender",
-        "male",
-        "female"
+        "gender/gender",
+        "gender/male",
+        "gender/female",
+        "gender/other"
       ],
-      "description": "gender=any gender, male=men only, female=women only"
+      "description": "gender/gender means any gender."
     },
     "localeOption": {
       "type": "string",
@@ -582,6 +449,7 @@
     "regionOption": {
       "type": "string",
       "enum": [
+        "country/FI",
         "state/FI/Ahvenanmaa",
         "state/FI/Etelä-Karjala",
         "state/FI/Etelä-Pohjanmaa",
@@ -592,12 +460,12 @@
         "state/FI/Keski-Suomi",
         "state/FI/Kymenlaakso",
         "state/FI/Lappi",
+        "state/FI/Päijät-Häme",
         "state/FI/Pirkanmaa",
         "state/FI/Pohjanmaa",
         "state/FI/Pohjois-Karjala",
         "state/FI/Pohjois-Pohjanmaa",
         "state/FI/Pohjois-Savo",
-        "state/FI/Päijät-Häme",
         "state/FI/Satakunta",
         "state/FI/Uusimaa",
         "state/FI/Varsinais-Suomi",
@@ -617,13 +485,15 @@
         "city/FI/Eurajoki",
         "city/FI/Evijärvi",
         "city/FI/Finström",
-        "city/FI/Forssa",
         "city/FI/Föglö",
+        "city/FI/Forssa",
         "city/FI/Geta",
         "city/FI/Haapajärvi",
         "city/FI/Haapavesi",
         "city/FI/Hailuoto",
         "city/FI/Halsua",
+        "city/FI/Hämeenkyrö",
+        "city/FI/Hämeenlinna",
         "city/FI/Hamina",
         "city/FI/Hammarland",
         "city/FI/Hankasalmi",
@@ -632,8 +502,8 @@
         "city/FI/Hartola",
         "city/FI/Hattula",
         "city/FI/Hausjärvi",
-        "city/FI/Heinola",
         "city/FI/Heinävesi",
+        "city/FI/Heinola",
         "city/FI/Helsinki",
         "city/FI/Hirvensalmi",
         "city/FI/Hollola",
@@ -642,8 +512,6 @@
         "city/FI/Humppila",
         "city/FI/Hyrynsalmi",
         "city/FI/Hyvinkää",
-        "city/FI/Hämeenkyrö",
-        "city/FI/Hämeenlinna",
         "city/FI/Ii",
         "city/FI/Iisalmi",
         "city/FI/Iitti",
@@ -655,7 +523,10 @@
         "city/FI/Inkoo",
         "city/FI/Isojoki",
         "city/FI/Isokyrö",
+        "city/FI/Jämijärvi",
+        "city/FI/Jämsä",
         "city/FI/Janakkala",
+        "city/FI/Järvenpää",
         "city/FI/Joensuu",
         "city/FI/Jokioinen",
         "city/FI/Jomala",
@@ -665,9 +536,6 @@
         "city/FI/Juupajoki",
         "city/FI/Juva",
         "city/FI/Jyväskylä",
-        "city/FI/Jämijärvi",
-        "city/FI/Jämsä",
-        "city/FI/Järvenpää",
         "city/FI/Kaarina",
         "city/FI/Kaavi",
         "city/FI/Kajaani",
@@ -679,6 +547,8 @@
         "city/FI/Kannus",
         "city/FI/Karijoki",
         "city/FI/Karkkila",
+        "city/FI/Kärkölä",
+        "city/FI/Kärsämäki",
         "city/FI/Karstula",
         "city/FI/Karvia",
         "city/FI/Kaskinen",
@@ -701,6 +571,7 @@
         "city/FI/Kittilä",
         "city/FI/Kiuruvesi",
         "city/FI/Kivijärvi",
+        "city/FI/Kökar",
         "city/FI/Kokemäki",
         "city/FI/Kokkola",
         "city/FI/Kolari",
@@ -721,9 +592,6 @@
         "city/FI/Kustavi",
         "city/FI/Kuusamo",
         "city/FI/Kyyjärvi",
-        "city/FI/Kärkölä",
-        "city/FI/Kärsämäki",
-        "city/FI/Kökar",
         "city/FI/Lahti",
         "city/FI/Laihia",
         "city/FI/Laitila",
@@ -753,6 +621,9 @@
         "city/FI/Luumäki",
         "city/FI/Maalahti",
         "city/FI/Maarianhamina",
+        "city/FI/Mäntsälä",
+        "city/FI/Mänttä-Vilppula",
+        "city/FI/Mäntyharju",
         "city/FI/Marttila",
         "city/FI/Masku",
         "city/FI/Merijärvi",
@@ -766,17 +637,14 @@
         "city/FI/Muurame",
         "city/FI/Mynämäki",
         "city/FI/Myrskylä",
-        "city/FI/Mäntsälä",
-        "city/FI/Mänttä-Vilppula",
-        "city/FI/Mäntyharju",
         "city/FI/Naantali",
         "city/FI/Nakkila",
+        "city/FI/Närpiö",
         "city/FI/Nivala",
         "city/FI/Nokia",
         "city/FI/Nousiainen",
         "city/FI/Nurmes",
         "city/FI/Nurmijärvi",
-        "city/FI/Närpiö",
         "city/FI/Orimattila",
         "city/FI/Oripää",
         "city/FI/Orivesi",
@@ -785,6 +653,7 @@
         "city/FI/Outokumpu",
         "city/FI/Padasjoki",
         "city/FI/Paimio",
+        "city/FI/Pälkäne",
         "city/FI/Paltamo",
         "city/FI/Parainen",
         "city/FI/Parikkala",
@@ -806,19 +675,19 @@
         "city/FI/Pornainen",
         "city/FI/Porvoo",
         "city/FI/Posio",
+        "city/FI/Pöytyä",
         "city/FI/Pudasjärvi",
         "city/FI/Pukkila",
         "city/FI/Punkalaidun",
         "city/FI/Puolanka",
         "city/FI/Puumala",
-        "city/FI/Pyhtää",
-        "city/FI/Pyhäjoki",
         "city/FI/Pyhäjärvi",
+        "city/FI/Pyhäjoki",
         "city/FI/Pyhäntä",
         "city/FI/Pyhäranta",
-        "city/FI/Pälkäne",
-        "city/FI/Pöytyä",
+        "city/FI/Pyhtää",
         "city/FI/Raahe",
+        "city/FI/Rääkkylä",
         "city/FI/Raasepori",
         "city/FI/Raisio",
         "city/FI/Rantasalmi",
@@ -834,8 +703,8 @@
         "city/FI/Ruokolahti",
         "city/FI/Ruovesi",
         "city/FI/Rusko",
-        "city/FI/Rääkkylä",
         "city/FI/Saarijärvi",
+        "city/FI/Säkylä",
         "city/FI/Salla",
         "city/FI/Salo",
         "city/FI/Saltvik",
@@ -864,7 +733,6 @@
         "city/FI/Suomussalmi",
         "city/FI/Suonenjoki",
         "city/FI/Sysmä",
-        "city/FI/Säkyl��",
         "city/FI/Taipalsaari",
         "city/FI/Taivalkoski",
         "city/FI/Taivassalo",
@@ -893,6 +761,7 @@
         "city/FI/Valkeakoski",
         "city/FI/Valtimo",
         "city/FI/Vantaa",
+        "city/FI/Vårdö",
         "city/FI/Varkaus",
         "city/FI/Vehmaa",
         "city/FI/Vesanto",
@@ -904,88 +773,15 @@
         "city/FI/Vimpeli",
         "city/FI/Virolahti",
         "city/FI/Virrat",
-        "city/FI/Vårdö",
         "city/FI/Vöyri",
         "city/FI/Ylitornio",
         "city/FI/Ylivieska",
         "city/FI/Ylöjärvi",
         "city/FI/Ypäjä",
-        "city/FI/Ähtäri",
-        "city/FI/Äänekoski"
+        "city/FI/Äänekoski",
+        "city/FI/Ähtäri"
       ],
       "description": "Region: state/FI/Name or city/FI/Name. Leave regions array empty for national activities."
-    },
-    "eventDefaults": {
-      "type": "object",
-      "properties": {
-        "type": {
-          "$ref": "#/$defs/activityType"
-        },
-        "required_locales": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": [
-              "fi",
-              "en",
-              "sv"
-            ]
-          },
-          "default": [
-            "fi"
-          ]
-        },
-        "summary": {
-          "$ref": "#/$defs/localizedText"
-        },
-        "description": {
-          "$ref": "#/$defs/localizedText"
-        },
-        "categories": {
-          "type": "object",
-          "properties": {
-            "themes": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/hobbyTheme"
-              },
-              "minItems": 1,
-              "maxItems": 2
-            },
-            "formats": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/hobbyFormat"
-              },
-              "minItems": 1,
-              "maxItems": 1
-            },
-            "locales": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/localeOption"
-              }
-            }
-          }
-        },
-        "demographics": {
-          "type": "object",
-          "properties": {
-            "age_groups": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/ageGroup"
-              }
-            },
-            "gender": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/gender"
-              }
-            }
-          }
-        }
-      }
     },
     "event": {
       "type": "object",
@@ -1027,7 +823,7 @@
             "themes": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/hobbyTheme"
+                "$ref": "#/$defs/theme"
               },
               "minItems": 1,
               "maxItems": 2,
@@ -1036,7 +832,7 @@
             "formats": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/hobbyFormat"
+                "$ref": "#/$defs/format"
               },
               "minItems": 1,
               "maxItems": 1,
@@ -1049,7 +845,8 @@
               },
               "description": "Languages the activity is conducted in"
             }
-          }
+          },
+          "additionalProperties": false
         },
         "demographics": {
           "type": "object",
@@ -1068,7 +865,8 @@
               },
               "description": "Target gender(s)"
             }
-          }
+          },
+          "additionalProperties": false
         },
         "regions": {
           "type": "array",
@@ -1101,8 +899,96 @@
         },
         "contacts": {
           "$ref": "#/$defs/contacts"
+        },
+        "_status": {
+          "type": "string",
+          "description": "Informational; never sent to the server."
         }
-      }
+      },
+      "additionalProperties": false
+    },
+    "theme": {
+      "type": "string",
+      "enum": [
+        "ht_digi_teknologia",
+        "ht_hyvinvointi",
+        "ht_kansainvalisyys",
+        "ht_kulttuuri",
+        "ht_kadentaidot",
+        "ht_luonto",
+        "ht_maanpuolustus",
+        "ht_pelastustoiminta",
+        "ht_urheilu",
+        "ht_uskonnot",
+        "ht_vaikuttaminen",
+        "tt_asuminen",
+        "tt_digitaidot",
+        "tt_erillaisuus_suvaitsevaisuus_vahemmistot",
+        "tt_kotoutuminen_maahanmuutto",
+        "tt_mielen_hyvinvointi",
+        "tt_nuorisotyo",
+        "tt_opiskelu_oppiminen",
+        "tt_parisuhteet",
+        "tt_kaverit_ihmissuhteet",
+        "tt_paihteettomyys_riippuvuudet",
+        "tt_ravitsemus",
+        "tt_sairaudet",
+        "tt_talous_velka",
+        "tt_terveys_elintavat",
+        "tt_tyottomyys_tyollistyminen",
+        "tt_vammaisuus_liikuntarajoitteisuus",
+        "vt_digitaidot",
+        "vt_ensiapu",
+        "vt_kulttuuri",
+        "vt_kylatoiminta",
+        "vt_monikulttuurisuus",
+        "vt_terveys",
+        "vt_urheilu",
+        "vt_vammaisuus",
+        "vt_virkistys",
+        "vt_yhteiskunnallinen",
+        "vt_ymparisto",
+        "vt_ikaihmiset",
+        "vt_lapset_perheet",
+        "vt_nuoret",
+        "vt_muut"
+      ],
+      "description": "Theme code. Prefix must match the activity type: ht_ (hobby), tt_ (support), vt_ (voluntary)."
+    },
+    "format": {
+      "type": "string",
+      "enum": [
+        "hm_esitykset",
+        "hm_harrastukset",
+        "hm_kohtaamispaikka",
+        "hm_kylatoiminta",
+        "hm_leirit",
+        "hm_nayttelyt",
+        "hm_oleskelu",
+        "hm_oppaat",
+        "hm_ryhmat",
+        "hm_tilaisuudet",
+        "tm_arjentuki",
+        "tm_koulutus",
+        "tm_ohjaus",
+        "tm_ohjaus_neuvonta",
+        "tm_oppaat",
+        "tm_ryhmatoiminta",
+        "tm_vertaistuki",
+        "tm_ystava",
+        "vm_asiointi",
+        "vm_esiintyminen",
+        "vm_jarjestotoiminta",
+        "vm_keraykset_talkoot",
+        "vm_muut",
+        "vm_paivystaminen_neuvonta",
+        "vm_ryhmanohjaus",
+        "vm_vapaaehtoisuuden_infot",
+        "vm_vertaistuki",
+        "vm_virkistys",
+        "vm_ystavatoiminta"
+      ],
+      "description": "Format code. Prefix must match the activity type: hm_ (hobby), tm_ (support), vm_ (voluntary)."
     }
   }
 }

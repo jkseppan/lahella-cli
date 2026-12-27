@@ -12,6 +12,8 @@ import httpx
 from filelock import FileLock
 from ruamel.yaml import YAML
 
+from .yaml_file import load_round_trip, save_round_trip
+
 
 AUTH_FILE = Path.cwd() / "auth.yaml"
 AUTH_LOCK_FILE = AUTH_FILE.with_suffix(".yaml.lock")
@@ -21,7 +23,7 @@ BASE_URL = "https://hallinta.lahella.fi"
 def load_auth_config() -> dict:
     """Load auth configuration from auth.yaml."""
     if not AUTH_FILE.exists():
-        print(f"Error: {AUTH_FILE} not found")
+        print(f"Error: {AUTH_FILE} not found", file=sys.stderr)
         sys.exit(1)
 
     yaml = YAML()
@@ -30,8 +32,8 @@ def load_auth_config() -> dict:
 
     auth = config.get("auth", {})
     if not auth.get("cookies"):
-        print("Error: No cookies found in auth.yaml")
-        print("Run `lahella login` first to authenticate.")
+        print("Error: No cookies found in auth.yaml", file=sys.stderr)
+        print("Run `lahella login` first to authenticate.", file=sys.stderr)
         sys.exit(1)
 
     return auth
@@ -60,21 +62,12 @@ def update_cookies_in_file(cookies: dict) -> None:
     Uses file locking to prevent race conditions when multiple processes
     try to update the file concurrently.
     """
-    cookie_str = cookies_to_string(cookies)
+    with FileLock(AUTH_LOCK_FILE, timeout=10):
+        yaml, config = load_round_trip(AUTH_FILE)
+        config["auth"]["cookies"] = cookies_to_string(cookies)
+        save_round_trip(yaml, config, AUTH_FILE, private=True)
 
-    lock = FileLock(AUTH_LOCK_FILE, timeout=10)
-    with lock:
-        yaml = YAML()
-        yaml.preserve_quotes = True
-        with open(AUTH_FILE) as f:
-            config = yaml.load(f)
-
-        config["auth"]["cookies"] = cookie_str
-
-        with open(AUTH_FILE, "w") as f:
-            yaml.dump(config, f)
-
-    print("Updated cookies in auth.yaml")
+    print("Updated cookies in auth.yaml", file=sys.stderr)
 
 
 def try_refresh_token(session: httpx.Client) -> bool:
@@ -98,7 +91,7 @@ def try_refresh_token(session: httpx.Client) -> bool:
         if response.status_code == 200:
             result = response.json()
             if result.get("status") == "Success":
-                print("Token refreshed successfully")
+                print("Token refreshed successfully", file=sys.stderr)
 
                 updated_cookies = {}
                 for cookie in session.cookies.jar:
@@ -110,11 +103,11 @@ def try_refresh_token(session: httpx.Client) -> bool:
 
                 return True
 
-        print(f"Token refresh failed: {response.status_code}")
+        print(f"Token refresh failed: {response.status_code}", file=sys.stderr)
         return False
 
     except Exception as e:
-        print(f"Error refreshing token: {e}")
+        print(f"Error refreshing token: {e}", file=sys.stderr)
         return False
 
 
@@ -144,16 +137,16 @@ def get_authenticated_session(auto_refresh: bool = True) -> httpx.Client:
             response = session.get(test_url, params={"limit": 1})
 
             if response.status_code == 401:
-                print("Auth token expired, attempting refresh...")
+                print("Auth token expired, attempting refresh...", file=sys.stderr)
                 if try_refresh_token(session):
                     auth_config = load_auth_config()
                     cookies = parse_cookies(auth_config["cookies"])
                     session.cookies.clear()
                     session.cookies.update(cookies)
                 else:
-                    print("Token refresh failed. Please run `lahella login` to re-authenticate.")
+                    print("Please run `lahella login` to re-authenticate.", file=sys.stderr)
                     sys.exit(1)
         except Exception as e:
-            print(f"Warning: Could not test authentication: {e}")
+            print(f"Warning: Could not test authentication: {e}", file=sys.stderr)
 
     return session

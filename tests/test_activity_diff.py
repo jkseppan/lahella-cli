@@ -469,10 +469,10 @@ class TestEdgeCases:
 class TestDefaultValues:
     """Tests for default value handling in comparisons."""
 
-    def test_registration_required_default_true(self):
-        """Missing registration.required should default to True."""
+    def test_registration_required_default_false(self):
+        """Like on the website, registration is not required unless stated."""
         local = {}
-        server = {"registration": {"required": True}}
+        server = {"registration": {"required": False}}
 
         diffs = diff_activities(local, server)
 

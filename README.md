@@ -73,8 +73,8 @@ Please take backups of your lähellä.fi data before using this alpha software.
    uv run playwright install chromium
    ```
 
-   (Not on PyPI yet — clone-and-`uv sync` is the way. A published package may
-   happen one day.)
+   (There is a `lahella-cli` package on PyPI as well, but it can lag behind
+   this repository.)
 
 Everything is a subcommand of `lahella`. Run `uv run lahella --help` to see them
 all, or `uv run lahella <command> --help` for a specific one.
@@ -88,11 +88,12 @@ all, or `uv run lahella <command> --help` for a specific one.
 | `lahella auth` | Test authentication and refresh tokens if they expired |
 | `lahella list` | List the activities currently on the server |
 | `lahella download` | Download activities as YAML (default) or JSON |
+| `lahella validate` | Check local events for mistakes and show when they take place; no network calls |
 | `lahella create` | Create one activity from a local event |
 | `lahella sync` | Diff local events against the server, and optionally push changes |
 
 Most commands take a **selector** to pick a local event: an exact `_key`, a
-1-based index, an exact title (Finnish or English, case-insensitive), or a
+1-based index, an exact title (in any language, case-insensitive), or a
 substring of a title. So `lahella create 1`, `lahella sync boxing`, and
 `lahella create abc123` all work.
 
@@ -102,7 +103,8 @@ substring of a title. So `lahella create 1`, `lahella sync boxing`, and
 
 `lahella login` uses automated browser login (via Playwright) to obtain
 authentication tokens. If that fails (because of a CAPTCHA or something) you can
-paste the auth cookies into `auth.yaml` by hand from a browser.
+paste the auth cookies into `auth.yaml` by hand from a browser. `auth.yaml` is
+readable only by you, and `init` adds it to `.gitignore`: do not commit it.
 
 ## Typical workflows
 
@@ -112,13 +114,18 @@ paste the auth cookies into `auth.yaml` by hand from a browser.
 uv run lahella init      # prompts for email + group ID, writes auth.yaml + events.yaml
 uv run lahella login     # (password prompted if you left it blank in init)
 # ...edit events.yaml, uncomment and fill in the example event...
+uv run lahella validate             # find mistakes, see the resulting dates
 uv run lahella create 1 --dry-run   # inspect the payload, no network calls
 uv run lahella create 1             # actually create it
 ```
 
 `create` writes the server-assigned `_key` back into `events.yaml` (preserving
 your comments and anchors), so later `sync`/`download` runs know which server
-activity each local event maps to.
+activity each local event maps to. An event that has a `_key` cannot be created
+again, so if you copy an event to make a similar one, delete the `_key` of the copy.
+
+New activities are drafts. Look them over on the website, in particular the map
+pin, and publish them there; the tool never changes the publication status.
 
 ### 2. You already have listings and don't want to clobber them
 
@@ -145,11 +152,22 @@ uv run lahella download -o fresh.yaml
 mv fresh.yaml events.yaml
 ```
 
+Read the diff before applying: a difference may well be an edit that somebody
+made on the website, and applying would undo it. Also close the activity on the
+website first. An open form saves by itself and can overwrite what you pushed.
+
 If your **local** file is the source of truth, push it up:
 
 ```bash
 uv run lahella sync --apply   # pushes LOCAL → server, confirming each change
 ```
+
+`sync` sends the activity as the server has it, with only your edits applied, so
+anything the YAML does not cover is left alone. Afterwards it fetches the
+activity again to check that the server kept everything. If `download` or `sync`
+says that the server sent fields it does not know, Lähellä.fi has probably
+changed its data model; `scripts/update-schema.py` shows changes in the
+available categories and other options.
 
 ### 4. Cancel a single session
 
@@ -158,7 +176,7 @@ Add the date to the schedule's `exclude` list, then push just that event:
 ```yaml
 schedule:
   # ...
-  exclude: ['2026-02-15']   # no session on this date
+  exclude: ['2026-02-17']   # no session on this date
 ```
 
 ```bash
@@ -171,7 +189,7 @@ Add a new event with `schedule.period: P2W`, then create it:
 
 ```yaml
 schedule:
-  start_date: '2026-01-11'
+  start_date: '2026-01-14'
   end_date: '2026-05-24'
   period: P2W               # every other week
   weekly:
@@ -216,11 +234,10 @@ defaults:  # define data here for use in multiple places
   location: &common_location
     type: place
     accessibility: [ac_unknow]
-    regions: [city/FI/Helsinki]
-    address:
-      city: Helsinki
-      state: Uusimaa
-      country: FI
+  address: &helsinki
+    city: Helsinki
+    state: Uusimaa
+    country: FI
 
 events:  # the API calls will be made based on this part
   - title:
@@ -228,6 +245,7 @@ events:  # the API calls will be made based on this part
     location:
       <<: *common_location  # add or override the rest of the attributes below:
       address:
+        <<: *helsinki
         street: Street A 1
         postal_code: "00100"
     # ... rest of activity ...
@@ -237,12 +255,15 @@ events:  # the API calls will be made based on this part
     location:
       <<: *common_location
       address:
+        <<: *helsinki
         street: Street B 2
         postal_code: "00200"
     # ... rest of activity ...
 ```
 
-The `<<: *common_location` syntax includes all fields from the template, and you only need to override what's different.
+The `<<: *common_location` syntax includes all fields from the template, and you only need to override what's different. Merging is not recursive: `address`
+above replaces a whole `address`, which is why it has an anchor of its own.
+A `_key` is never inherited this way.
 
 Unless you **really** love YAML, just use an LLM to find the shared similarities and
 generate anchors in the `defaults` section.
@@ -289,7 +310,13 @@ This is all reverse-engineered from the API (because who provides documentation?
 | `schedule` | Yes | When the activity happens |
 | `registration` | No | How to register |
 | `contacts` | No | Contact information |
-| `image` | No | Photo for the activity listing |
+| `image` | No | `path` to a JPEG, PNG or TIFF file (relative to the events file) and `alt` text. The tool adds `id` and `sha256`, and uploads the picture again when the file changes. |
+| `channels` | No | Several places, see below; replaces `location` and `schedule` |
+| `regions` | No | Where the activity is offered; defaults to the city of the address |
+| `_key`, `_status` | | Written by the tool. `_status` is informational and never sent. |
+
+The [schema](src/lahella_cli/schema.json) has the complete list. `lahella init` and
+`lahella download` refer to it, so many editors offer completion.
 
 ### Valid Category Values
 
@@ -355,7 +382,7 @@ This is all reverse-engineered from the API (because who provides documentation?
 - `place` - Physical location
 - `online` - Online
 - `phone` - By phone
-- `hybrid` - Hybrid (both physical and online)
+- `www`, `email`
 
 **Geography:**
 Format: `city/COUNTRY/City`, `state/COUNTRY/State` where COUNTRY is FI
@@ -383,11 +410,11 @@ one `weekly` entry — an open-ended recurrence renders brokenly on the site,
 so the tool refuses to build one):
 ```yaml
 schedule:
-  start_date: '2026-01-11'
-  end_date: '2026-05-24'
+  start_date: '2026-01-13'
+  end_date: '2026-05-22'
   timezone: Europe/Helsinki
   period: P1W                 # optional; see below
-  exclude: ['2026-02-15']     # optional; see below
+  exclude: ['2026-02-17']     # optional; see below
   weekly:
     - weekday: 2      # Tuesday
       start_time: "18:00"
@@ -404,19 +431,47 @@ Weekday numbers are 1-based where 1 is Monday. Dates are `YYYY-MM-DD`.
 | `period` | `P1W` | Recurrence interval as an ISO-8601 duration. `P1W` = every week, `P2W` = every other week, and so on. |
 | `exclude` | (none) | A list of `YYYY-MM-DD` dates to drop from the recurrence — e.g. cancel a single session without touching the rest of the run. |
 
-For example, to run a class on alternate weeks and skip the mid-February
-session:
+For example, to run a class on alternate weeks and skip one session in
+February (`lahella validate` warns if there is no session to skip):
 
 ```yaml
 schedule:
-  start_date: '2026-01-11'
+  start_date: '2026-01-13'
   end_date: '2026-05-24'
-  period: P2W                 # every other week
-  exclude: ['2026-02-15']     # ...but not this date
+  period: P2W                 # every other week, starting from 13 January
+  exclude: ['2026-02-24']     # ...but not this date
   weekly:
     - weekday: 2
       start_time: "18:00"
       end_time: "19:30"
+```
+
+Alternate weeks are counted in calendar weeks from the week of `start_date`, so
+start with a week that has a session.
+
+**Several places:** list them under `channels`, each with its own `location`,
+`schedule` and, if needed, `registration`:
+
+```yaml
+channels:
+  - location:
+      type: place
+      address: {street: Street A 1, postal_code: "00100", city: Helsinki, state: Uusimaa}
+    schedule:
+      start_date: '2026-01-13'
+      end_date: '2026-05-22'
+      weekly:
+        - {weekday: 2, start_time: "18:00", end_time: "19:30"}
+    registration:
+      url: https://example.com/tuesdays
+  - location:
+      type: place
+      address: {street: Street B 2, postal_code: "00200", city: Helsinki, state: Uusimaa}
+    schedule:
+      start_date: '2026-01-13'
+      end_date: '2026-05-22'
+      weekly:
+        - {weekday: 5, start_time: "17:00", end_time: "18:30"}
 ```
 
 The recurrence syntax is a bit confusing; when in doubt, create the activity on

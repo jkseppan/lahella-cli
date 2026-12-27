@@ -6,6 +6,7 @@ Library functions backing the ``lahella list`` and ``lahella download``
 subcommands.
 """
 
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -13,12 +14,18 @@ from pathlib import Path
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq, merge_attrib
 from ruamel.yaml.mergevalue import MergeValue
+from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from .auth_helper import BASE_URL
-from .field_mapping import Transformer, html_texts_equal
-
+from .activity_diff import diff_activities
+from .field_mapping import LOCALES, Transformer, html_texts_equal
+from .update_payload import hidden_content, unknown_fields
+from .yaml_file import dump_to_string
 
 EVENTS_FILE = Path("events.yaml")
+SCHEMA_URL = (
+    "https://raw.githubusercontent.com/jkseppan/lahella-cli/master/src/lahella_cli/schema.json"
+)
 
 
 class TemplateMatcher:
@@ -40,7 +47,7 @@ class TemplateMatcher:
         with open(events_file) as f:
             config = yaml.load(f)
 
-        defaults = config.get("defaults", {})
+        defaults = (config or {}).get("defaults") or CommentedMap()
         self.defaults = defaults
         self._template_defaults = defaults  # store for output
 
@@ -99,10 +106,9 @@ class TemplateMatcher:
         For dicts (translations), compares each language key.
         """
         if isinstance(text1, dict) and isinstance(text2, dict):
-            for lang in set(text1.keys()) | set(text2.keys()):
-                if not self._texts_match(text1.get(lang, ""), text2.get(lang, "")):
-                    return False
-            return True
+            return set(text1) == set(text2) and all(
+                self._texts_match(text1[lang], text2[lang]) for lang in text1
+            )
         elif isinstance(text1, str) and isinstance(text2, str):
             if "<" in text1 or "<" in text2:
                 return html_texts_equal(text1, text2)
@@ -234,6 +240,11 @@ class TemplateMatcher:
             if "type" in anchor_obj and obj.get("type") != anchor_obj.get("type"):
                 continue
 
+            if any(key not in obj for key in anchor_obj):
+                # YAML has no way to remove a merged field, so using this
+                # anchor would add something the activity does not have.
+                continue
+
             matched, overrides = self._calculate_partial_match(obj, anchor_obj, skip_fields)
             score = len(matched) - len(overrides)
 
@@ -261,9 +272,6 @@ class TemplateMatcher:
 
         for key, anchor_val in anchor.items():
             if key in skip_fields:
-                continue
-            if key not in obj:
-                # Anchor has field obj doesn't - using merge would add unwanted field
                 continue
             if self._values_match(obj.get(key), anchor_val):
                 matched.add(key)
@@ -415,7 +423,9 @@ def list_activities(activities: list) -> None:
         status = get_activity_status(activity)
         traits = activity.get("traits", {})
         translations = traits.get("translations", {})
-        name = translations.get("fi", {}).get("name", "Untitled")
+        name = next(
+            (n for loc in LOCALES if (n := translations.get(loc, {}).get("name"))), "Untitled"
+        )
         print(f"  {i}. [{key}] {name} ({status})")
 
 
@@ -446,23 +456,63 @@ def apply_template_matching(events: list, matcher: TemplateMatcher) -> tuple[Com
     return defaults, processed_events
 
 
+def _quote_times(obj):
+    """Quote HH:MM strings: YAML 1.1 parsers (PyYAML) read bare 18:00 as 1080."""
+    if isinstance(obj, dict):
+        return {k: _quote_times(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_quote_times(v) for v in obj]
+    if isinstance(obj, str) and re.fullmatch(r"\d{1,2}:\d{2}", obj):
+        return DoubleQuotedScalarString(obj)
+    return obj
+
+
 def build_yaml_document(activities: list, templates: Path) -> str:
     """Convert activities to a YAML document string (matching events.yaml schema)."""
-    import io
-
-    events = [convert_activity_to_yaml_schema(a) for a in activities]
+    events = [_quote_times(convert_activity_to_yaml_schema(a)) for a in activities]
     matcher = TemplateMatcher(templates)
     defaults, processed_events = apply_template_matching(events, matcher)
 
-    result = CommentedMap()
-    result["$schema"] = "https://jks.iki.fi/schemas/lahella-courses.json"
-    result["defaults"] = defaults
-    result[matcher.events_key] = processed_events
-
     yaml = YAML()
     yaml.default_flow_style = False
+    yaml.width = 1_000_000
     yaml.indent(mapping=2, sequence=4, offset=2)
 
-    stream = io.StringIO()
-    yaml.dump(result, stream)
-    return stream.getvalue()
+    result = CommentedMap()
+    result["$schema"] = SCHEMA_URL
+    result["defaults"] = defaults
+    result[matcher.events_key] = processed_events
+    text = dump_to_string(yaml, result)
+
+    # Templates are only a convenience. Read the result back, and spell out
+    # any event that does not come back exactly as the server has it.
+    reloaded = YAML().load(text)[matcher.events_key] or []
+    changed = False
+    for i, (event, copy) in enumerate(zip(events, reloaded, strict=True)):
+        if diff_activities(copy, event):
+            processed_events[i] = event
+            changed = True
+    return dump_to_string(yaml, result) if changed else text
+
+
+def report_surprises(activities: list) -> None:
+    """Tell the user (on stderr) what the YAML leaves out."""
+    unknown: dict[str, int] = {}
+    for activity in activities:
+        for name in unknown_fields(activity):
+            unknown[name] = unknown.get(name, 0) + 1
+        notes = hidden_content(activity)
+        if notes:
+            print(
+                f"Note: {activity.get('_key')} has {'; '.join(notes)}. "
+                "Not in the YAML, but kept when you sync.",
+                file=sys.stderr,
+            )
+    if unknown:
+        print(
+            "Note: the server sent fields that this version does not know; "
+            "Lähellä.fi may have changed its data model. They are kept when you sync:",
+            file=sys.stderr,
+        )
+        for name, count in sorted(unknown.items()):
+            print(f"  {name} ({count} activities)", file=sys.stderr)

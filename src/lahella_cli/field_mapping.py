@@ -9,7 +9,8 @@ schema (courses.yaml) and the API JSON format used by hallinta.lahella.fi.
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
+from html.parser import HTMLParser
 from typing import Any, Literal, TypedDict, cast
 from zoneinfo import ZoneInfo
 
@@ -25,6 +26,8 @@ HELSINKI_TZ = ZoneInfo("Europe/Helsinki")
 # =============================================================================
 
 Direction = Literal["to_api", "from_api"]
+
+LOCALES = ("fi", "en", "sv")
 
 
 class DemographicsDict(TypedDict):
@@ -68,16 +71,17 @@ class ScheduleDict(TypedDict, total=False):
     weekly: list[dict[str, Any]]
     exclude: list[str]
     period: str
-    date: str
+    date: str  # one-off events; end_date is then only set for multi-day events
     start_time: str
     end_time: str
 
 
-class ChannelDataDict(TypedDict):
-    """Channel data structure used when parsing multi-channel activities."""
+class ChannelDataDict(TypedDict, total=False):
+    """One place/time combination of an activity."""
 
     location: LocationDict
     schedule: ScheduleDict
+    registration: dict[str, Any]
 
 
 # =============================================================================
@@ -175,8 +179,6 @@ def extract_html_text(html: str) -> str:
     if not html:
         return ""
 
-    from html.parser import HTMLParser
-
     class TextExtractor(HTMLParser):
         def __init__(self):
             super().__init__()
@@ -206,18 +208,65 @@ def extract_html_text(html: str) -> str:
     return normalize_text("".join(extractor.text_parts))
 
 
+_TAG_ALIASES = {"b": "strong", "i": "em"}
+_IGNORED_TAGS = {"span", "font"}
+_KEPT_ATTRS = {"href", "src"}
+
+
+def _html_tokens(html: str) -> list[tuple]:
+    """Reduce HTML to the parts a reader would notice: tags, links and text."""
+    if "<" not in html:
+        html = f"<p>{html}</p>"
+
+    tokens: list[tuple] = []
+
+    class Tokenizer(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if tag not in _IGNORED_TAGS:
+                kept = tuple(sorted((k, v) for k, v in attrs if k in _KEPT_ATTRS))
+                tokens.append(("start", _TAG_ALIASES.get(tag, tag), kept))
+
+        def handle_endtag(self, tag):
+            if tag not in _IGNORED_TAGS:
+                tokens.append(("end", _TAG_ALIASES.get(tag, tag)))
+
+        def handle_data(self, data):
+            if tokens and tokens[-1][0] == "text":
+                data = tokens.pop()[1] + data
+            tokens.append(("text", data))
+
+    parser = Tokenizer(convert_charrefs=True)
+    parser.feed(html)
+    parser.close()
+
+    inline = {"a", "strong", "em", "u", "s", "sub", "sup", "code"}
+    result = []
+    for i, token in enumerate(tokens):
+        if token[0] == "text":
+            # Whitespace is only meaningful next to other inline content.
+            text = re.sub(r"\s+", " ", token[1])
+            if i == 0 or tokens[i - 1][1] not in inline:
+                text = text.lstrip()
+            if i == len(tokens) - 1 or tokens[i + 1][1] not in inline:
+                text = text.rstrip()
+            if not text:
+                continue
+            token = ("text", text)
+        result.append(token)
+    return result
+
+
 def html_texts_equal(html1: str, html2: str) -> bool:
     """
-    Compare two HTML strings semantically (by their text content).
+    Compare two HTML strings by what a reader would notice.
 
-    Ignores HTML structure differences like:
-    - Different attribute order: <p dir="ltr"> vs <p>
-    - Whitespace differences between tags
-    - Entity encoding differences: &amp; vs &
-
-    Returns True if the text content is semantically equivalent.
+    Ignores presentation-only differences (dir/class/style attributes,
+    whitespace between blocks, entity encoding, <b> vs <strong>), but not
+    wording, letter case, link targets, emphasis or paragraph structure.
     """
-    return extract_html_text(html1) == extract_html_text(html2)
+    if not html1 or not html2:
+        return not html1 and not html2
+    return html1 == html2 or _html_tokens(html1) == _html_tokens(html2)
 
 
 # =============================================================================
@@ -257,12 +306,38 @@ def timestamp_to_time(ts: int | None) -> str:
 
 def one_off_schedule(event: dict) -> ScheduleDict:
     """Convert an API single event (type "1") to the YAML one-off schedule form."""
-    return {
-        "date": timestamp_to_date(event.get("start")),
+    date = timestamp_to_date(event.get("start"))
+    result: ScheduleDict = {
+        "date": date,
         "start_time": timestamp_to_time(event.get("start")),
         "end_time": timestamp_to_time(event.get("end")),
         "timezone": event.get("timeZone", "Europe/Helsinki"),
     }
+    end_date = timestamp_to_date(event.get("end"))
+    if end_date and end_date != date:
+        result["end_date"] = end_date
+    return result
+
+
+def recurrence_to_period(recurrence: dict) -> str:
+    """Return the YAML period for an API recurrence.
+
+    The website stores "every second week" as period P1W plus a one-week gap
+    (and so on up to every fourth week); the YAML just says P2W.
+    """
+    period = recurrence.get("period") or "P1W"
+    gap = re.fullmatch(r"P(\d+)W", recurrence.get("gap") or "")
+    if period == "P1W" and gap:
+        return f"P{int(gap.group(1)) + 1}W"
+    return period
+
+
+def period_to_recurrence(period: str) -> dict:
+    """Inverse of recurrence_to_period, in the form the website itself writes."""
+    weeks = re.fullmatch(r"P(\d+)W", period)
+    if weeks and int(weeks.group(1)) > 1:
+        return {"period": "P1W", "gap": f"P{int(weeks.group(1)) - 1}W"}
+    return {"period": period}
 
 
 class Transforms:
@@ -330,17 +405,20 @@ FIELD_MAPPINGS = [
     # and passed through without conversion. Use HTML in YAML files.
     # The server accepts a title in any single language, so none is
     # individually required; validate_required checks at least one exists.
-    FieldSpec("title.fi", "traits.translations.fi.name"),
-    FieldSpec("title.en", "traits.translations.en.name"),
-    FieldSpec("summary.fi", "traits.translations.fi.summary"),
-    FieldSpec("summary.en", "traits.translations.en.summary"),
-    FieldSpec("description.fi", "traits.translations.fi.description"),
-    FieldSpec("description.en", "traits.translations.en.description"),
-    FieldSpec("pricing.info.fi", "traits.translations.fi.pricing"),
-    FieldSpec("pricing.info.en", "traits.translations.en.pricing"),
+    *(
+        FieldSpec(f"{field}.{loc}", f"traits.translations.{loc}.{api_field}")
+        for field, api_field in (
+            ("title", "name"),
+            ("summary", "summary"),
+            ("description", "description"),
+            ("pricing.info", "pricing"),
+        )
+        for loc in LOCALES
+    ),
     # --- Course Metadata ---
     FieldSpec("type", "traits.type", default="hobby"),
-    FieldSpec("required_locales", "traits.requiredLocales", default=["fi", "en"]),
+    # When missing, defaults to the languages that have a title.
+    FieldSpec("required_locales", "traits.requiredLocales"),
     FieldSpec("categories.themes", "traits.theme", default=[]),
     FieldSpec("categories.formats", "traits.format", default=[]),
     FieldSpec("categories.locales", "traits.locale", default=[]),
@@ -350,7 +428,7 @@ FIELD_MAPPINGS = [
     # Note: image.path is handled specially (upload), image.id comes from download
     FieldSpec("image.alt", "traits.photoAlt"),
     FieldSpec("image.id", "traits.photo"),
-    # --- Server metadata (download only) ---
+    # --- Server metadata (download only, never sent; see Transformer.yaml_to_api) ---
     FieldSpec("_key", "_key"),
     FieldSpec("_status", "status"),
 ]
@@ -376,12 +454,10 @@ LOCATION_MAPPINGS = [
     FieldSpec(
         "location.address.city",
         "traits.channels[0].translations.fi.address.city",
-        default="Helsinki",
     ),
     FieldSpec(
         "location.address.state",
         "traits.channels[0].translations.fi.address.state",
-        default="Uusimaa",
     ),
     FieldSpec(
         "location.address.country",
@@ -392,16 +468,15 @@ LOCATION_MAPPINGS = [
         "location.address.coordinates", "traits.channels[0].map.center.coordinates"
     ),
     FieldSpec("location.address.zoom", "traits.channels[0].map.zoom", default=16),
-    FieldSpec(
-        "location.summary.fi",
-        "traits.channels[0].translations.fi.summary",
+    *(
+        FieldSpec(f"location.summary.{loc}", f"traits.channels[0].translations.{loc}.summary")
+        for loc in LOCALES
     ),
-    FieldSpec(
-        "location.summary.en",
-        "traits.channels[0].translations.en.summary",
-    ),
+    FieldSpec("location.www", "traits.channels[0].www"),
+    FieldSpec("location.phone", "traits.channels[0].phone"),
     # Regions go at activity level, not channel level
-    FieldSpec("location.regions", "traits.region", default=["city/FI/Helsinki"]),
+    # (YAML: location.regions, or top-level regions when there are several channels)
+    FieldSpec("location.regions", "traits.region"),
 ]
 
 # Mappings for schedule (in channel events)
@@ -426,17 +501,17 @@ SCHEDULE_MAPPINGS = [
 # Mappings for registration (in channel)
 REGISTRATION_MAPPINGS = [
     FieldSpec(
-        "registration.required", "traits.channels[0].registrationRequired", default=True
+        "registration.required", "traits.channels[0].registrationRequired", default=False
     ),
     FieldSpec("registration.url", "traits.channels[0].registrationUrl", default=""),
     FieldSpec("registration.email", "traits.channels[0].registrationEmail", default=""),
-    FieldSpec(
-        "registration.info.fi",
-        "traits.channels[0].translations.fi.registration",
-    ),
-    FieldSpec(
-        "registration.info.en",
-        "traits.channels[0].translations.en.registration",
+    FieldSpec("registration.phone", "traits.channels[0].registrationPhone", default=""),
+    *(
+        FieldSpec(
+            f"registration.info.{loc}",
+            f"traits.channels[0].translations.{loc}.registration",
+        )
+        for loc in LOCALES
     ),
 ]
 
@@ -554,7 +629,7 @@ class SpecialCases:
                         "translations": {
                             "fi": {"description": desc.get("fi", "Lisätietoja")},
                             "en": {"description": desc.get("en", "Details")},
-                            "sv": {"description": "Detaljer"},
+                            "sv": {"description": desc.get("sv", "Detaljer")},
                         },
                     }
                 )
@@ -580,7 +655,10 @@ class SpecialCases:
 
     @staticmethod
     def build_channel_structure(
-        location: dict, schedule: dict, registration: dict
+        location: dict,
+        schedule: dict,
+        registration: dict,
+        opaque_schedules: list[dict] | tuple = (),
     ) -> dict:
         """
         Build a complete channel structure for the API.
@@ -588,109 +666,106 @@ class SpecialCases:
         This is used when creating activities - combines location, schedule,
         and registration into the channel format expected by the API.
         """
-        address = location.get("address", {})
+        try:
+            events = [SpecialCases.build_event(schedule)]
+        except ValueError:
+            if schedule not in opaque_schedules:
+                raise
+            events = []
+        kind = location.get("type", "place")
+        address = location.get("address") or {}
+        reg_info = registration.get("info") or {}
+        has_registration_details = any(
+            registration.get(k) for k in ("url", "email", "phone")
+        ) or any(reg_info.values())
 
-        address_fi = {
-            "street": address.get("street", ""),
-            "postalCode": address.get("postal_code", ""),
-            "city": address.get("city", "Helsinki"),
-            "state": address.get("state", "Uusimaa"),
-            "country": address.get("country", "FI"),
-        }
-        address_en = {
-            "postalCode": address.get("postal_code", ""),
-            "city": address.get("city", "Helsinki"),
-            "state": address.get("state", "Uusimaa"),
-            "country": address.get("country", "FI"),
-        }
-        address_sv = {
-            "postalCode": address.get("postal_code", ""),
-            "city": address.get("city", "Helsinki"),
-            "state": address.get("state", "Uusimaa"),
-            "country": address.get("country", "FI"),
-        }
+        translations: dict[str, dict] = {}
+        for loc in LOCALES:
+            translations[loc] = {
+                "summary": (location.get("summary") or {}).get(loc, ""),
+                "registration": reg_info.get(loc, ""),
+            }
+            if kind == "place" or address:
+                translations[loc]["address"] = {
+                    # The website stores the street in one language only.
+                    **({"street": address.get("street", "")} if loc == "fi" else {}),
+                    "postalCode": address.get("postal_code", ""),
+                    "city": address.get("city", ""),
+                    "state": address.get("state", ""),
+                    "country": address.get("country", "FI"),
+                }
 
+        channel = {
+            "id": str(uuid.uuid4()),
+            "type": [kind],
+            "events": events,
+            "translations": translations,
+            # Like the website, treat silence as "no registration needed";
+            # otherwise a listing would demand registration without saying how.
+            "registrationRequired": registration.get(
+                "required", has_registration_details
+            ),
+            "registrationUrl": registration.get("url", ""),
+            "registrationEmail": registration.get("email", ""),
+            "registrationPhone": registration.get("phone", ""),
+        }
+        if kind == "place" or address:
+            channel["map"] = {
+                "center": {
+                    "type": "Point",
+                    "coordinates": list(address.get("coordinates", [24.9384, 60.1699])),
+                },
+                "zoom": address.get("zoom", 16),
+            }
+            channel["accessibility"] = list(location.get("accessibility", ["ac_unknow"]))
+        for key in ("www", "phone"):
+            if location.get(key):
+                channel[key] = location[key]
+        return channel
+
+    @staticmethod
+    def build_event(schedule: dict) -> dict:
+        """Build the API calendar event for a YAML schedule."""
         timezone = schedule.get("timezone", "Europe/Helsinki")
         if schedule.get("date"):
             # One-off event ("tapahtuma"): full start/end datetimes, no recurrence.
-            start_time = schedule.get("start_time", "00:00")
-            event = {
-                "start": datetime_to_timestamp(schedule["date"], start_time),
-                "end": datetime_to_timestamp(
-                    schedule["date"], schedule.get("end_time") or start_time
-                ),
+            if not schedule.get("start_time") or not schedule.get("end_time"):
+                raise ValueError("a one-off schedule needs date, start_time and end_time")
+            start = datetime_to_timestamp(schedule["date"], schedule["start_time"])
+            end_date = schedule.get("end_date")
+            if not end_date:
+                end_date = schedule["date"]
+                if schedule["end_time"] < schedule["start_time"]:  # past midnight
+                    next_day = datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1)
+                    end_date = next_day.strftime("%Y-%m-%d")
+            return {
+                "start": start,
+                "end": datetime_to_timestamp(end_date, schedule["end_time"]),
                 "timeZone": timezone,
                 "type": "1",  # Single event
                 "recurrence": {},
             }
-        else:
-            # Weekly recurring ("säännöllinen toiminta"). The server renders a
-            # schedule with no weekly times or no end date as a broken
-            # open-ended recurrence (1000 occurrences at garbage times), so
-            # refuse to build one.
-            if not schedule.get("weekly") or not schedule.get("end_date"):
-                raise ValueError(
-                    "schedule needs either date/start_time/end_time (one-off "
-                    "event) or start_date/end_date/weekly (weekly recurrence)"
-                )
-            day_specific_times = [
-                {
-                    "weekday": weekly["weekday"],
-                    "startTime": weekly["start_time"],
-                    "endTime": weekly["end_time"],
-                }
-                for weekly in schedule.get("weekly", [])
-            ]
 
-            recurrence = {
-                "period": schedule.get("period", "P1W"),
-                "exclude": [
-                    date_to_timestamp(d) for d in schedule.get("exclude", [])
-                ],
-                "end": date_to_timestamp(schedule.get("end_date", "")),
-                "daySpecificTimes": day_specific_times,
-            }
-            event = {
-                "start": date_to_timestamp(schedule.get("start_date", "")),
-                "timeZone": timezone,
-                "type": "4",  # Weekly recurring
-                "recurrence": recurrence,
-            }
-
-        reg_info = registration.get("info", {})
-
+        # Weekly recurring ("säännöllinen toiminta"). The server renders a
+        # schedule with no weekly times or no end date as a broken open-ended
+        # recurrence (1000 occurrences at garbage times), so refuse to build one.
+        if not schedule.get("weekly") or not schedule.get("end_date"):
+            raise ValueError(
+                "schedule needs either date/start_time/end_time (one-off "
+                "event) or start_date/end_date/weekly (weekly recurrence)"
+            )
         return {
-            "id": str(uuid.uuid4()),
-            "type": [location.get("type", "place")],
-            "events": [event],
-            "translations": {
-                "fi": {
-                    "summary": location.get("summary", {}).get("fi", ""),
-                    "address": address_fi,
-                    "registration": reg_info.get("fi", ""),
-                },
-                "en": {
-                    "summary": location.get("summary", {}).get("en", ""),
-                    "address": address_en,
-                    "registration": reg_info.get("en", ""),
-                },
-                "sv": {
-                    "address": address_sv,
-                },
+            "start": date_to_timestamp(schedule.get("start_date", "")),
+            "timeZone": timezone,
+            "type": "4",  # Weekly recurring
+            "recurrence": {
+                **period_to_recurrence(schedule.get("period", "P1W")),
+                "exclude": [date_to_timestamp(d) for d in schedule.get("exclude", [])],
+                "end": date_to_timestamp(schedule["end_date"]),
+                "daySpecificTimes": SpecialCases.handle_weekly_schedule(
+                    {"schedule": schedule}, "to_api"
+                ),
             },
-            "map": {
-                "center": {
-                    "type": "Point",
-                    "coordinates": list(
-                        address.get("coordinates", [24.9384, 60.1699])
-                    ),
-                },
-                "zoom": address.get("zoom", 16),
-            },
-            "accessibility": list(location.get("accessibility", ["ac_unknow"])),
-            "registrationRequired": registration.get("required", True),
-            "registrationUrl": registration.get("url", ""),
-            "registrationEmail": registration.get("email", ""),
         }
 
 
@@ -746,29 +821,46 @@ class Transformer:
                 value = get_nested(course, spec.yaml_path)
                 if value is None or value == "":
                     missing.append(spec.yaml_path)
-        if not any(get_nested(course, f"title.{loc}") for loc in ("fi", "en")):
+        if not any(get_nested(course, f"title.{loc}") for loc in LOCALES):
             missing.append("title (in at least one language)")
         if missing:
             raise ValueError(f"Missing required fields: {', '.join(missing)}")
 
-    def yaml_to_api(self, course: dict, group_id: str | None = None) -> dict:
+    def yaml_to_api(
+        self,
+        course: dict,
+        group_id: str | None = None,
+        *,
+        validate: bool = True,
+        opaque_schedules: list[dict] | None = None,
+    ) -> dict:
         """
         Convert YAML course to API payload.
 
         Args:
             course: Course dict from YAML
             group_id: Optional group ID to include in payload
+            validate: Refuse a course without a title
+            opaque_schedules: Schedules that came from the server in a form the
+                YAML cannot fully express. A channel with exactly such a
+                schedule gets no events instead of an error, which tells the
+                update code to leave the server's own events alone.
 
         Returns:
             API payload dict ready for POST/PUT
         """
-        self.validate_required(course)
+        if validate:
+            self.validate_required(course)
 
         result: dict = {"traits": {}}
         if group_id:
             result["group"] = group_id
 
         for spec in self.mappings:
+            # _key and _status describe the server's copy. Sending a stale
+            # _status back could silently unpublish an activity.
+            if spec.yaml_path.startswith("_") or spec.api_path.startswith("traits.channels"):
+                continue
             value = get_nested(course, spec.yaml_path, spec.default)
             if value is None:
                 continue
@@ -788,24 +880,41 @@ class Transformer:
         if contacts:
             set_nested(result, "traits.contacts", contacts)
 
-        if "channels" in course:
-            channels = []
-            registration = course.get("registration", {})
-            for ch in course["channels"]:
-                ch_loc = ch.get("location", {})
-                ch_sched = ch.get("schedule", {})
-                channels.append(
-                    SpecialCases.build_channel_structure(ch_loc, ch_sched, registration)
-                )
-            set_nested(result, "traits.channels", channels)
-        else:
-            location = course.get("location", {})
-            schedule = course.get("schedule", {})
-            registration = course.get("registration", {})
-            channel = SpecialCases.build_channel_structure(
-                location, schedule, registration
+        if not get_nested(course, "required_locales"):
+            set_nested(
+                result,
+                "traits.requiredLocales",
+                [loc for loc in LOCALES if get_nested(course, f"title.{loc}")],
             )
-            set_nested(result, "traits.channels", [channel])
+
+        channels = course.get("channels") or [course]
+        shared_registration = course.get("registration") or {}
+        set_nested(
+            result,
+            "traits.channels",
+            [
+                SpecialCases.build_channel_structure(
+                    ch.get("location") or {},
+                    ch.get("schedule") or {},
+                    ch.get("registration") or shared_registration,
+                    opaque_schedules or [],
+                )
+                for ch in channels
+            ],
+        )
+
+        regions = (
+            course.get("regions")
+            or get_nested(course, "location.regions")
+            or [r for ch in channels for r in get_nested(ch, "location.regions", [])]
+            or [
+                f"city/{a.get('country', 'FI')}/{a['city']}"
+                for ch in channels
+                if (a := get_nested(ch, "location.address", {})).get("city")
+            ]
+        )
+        if regions:
+            set_nested(result, "traits.region", list(dict.fromkeys(regions)))
 
         return result
 
@@ -819,19 +928,13 @@ class Transformer:
         Returns:
             Course dict in YAML format
         """
-        result: dict = {}
+        channels = get_nested(activity, "traits.channels", [])
+        channel_specs = [
+            s for s in self.mappings if s.api_path.startswith("traits.channels")
+        ]
+        activity_specs = [s for s in self.mappings if s not in channel_specs]
 
-        for spec in self.mappings:
-            value = get_nested(activity, spec.api_path)
-            if value is None:
-                continue
-
-            if spec.array_wrap and isinstance(value, list) and len(value) == 1:
-                value = value[0]
-
-            value = Transforms.apply(value, spec.transform, "from_api")
-
-            set_nested(result, spec.yaml_path, value)
+        result = self._map_from_api(activity, activity_specs)
 
         # cast() because we know direction is from_api -> returns DemographicsDict
         demographics = cast(
@@ -844,104 +947,55 @@ class Transformer:
         if contacts:
             set_nested(result, "contacts.list", contacts)
 
-        weekly = SpecialCases.handle_weekly_schedule(activity, "from_api")
-        if weekly:
-            set_nested(result, "schedule.weekly", weekly)
-
-        recurrence = get_nested(
-            activity, "traits.channels[0].events[0].recurrence", {}
-        )
-        exclude = [
-            timestamp_to_date(ts) for ts in recurrence.get("exclude", [])
-        ]
-        if exclude:
-            set_nested(result, "schedule.exclude", exclude)
-
-        period = recurrence.get("period")
-        if period and period != "P1W":
-            set_nested(result, "schedule.period", period)
-
-        event = get_nested(activity, "traits.channels[0].events[0]") or {}
-        if event.get("type") == "1":
-            result["schedule"] = one_off_schedule(event)
-
-        channels = get_nested(activity, "traits.channels", [])
         if len(channels) > 1:
-            result_channels: list[ChannelDataDict] = []
-            for ch in channels:
-                ch_trans = ch.get("translations", {}).get("fi", {})
-                ch_addr = ch_trans.get("address", {})
-
-                address: AddressDict = {
-                    "street": ch_addr.get("street", ""),
-                    "postal_code": ch_addr.get("postalCode", ""),
-                    "city": ch_addr.get("city", "Helsinki"),
-                    "state": ch_addr.get("state", "Uusimaa"),
-                    "country": ch_addr.get("country", "FI"),
-                }
-
-                map_data = ch.get("map", {})
-                center = map_data.get("center", {})
-                if center.get("coordinates"):
-                    address["coordinates"] = center["coordinates"]
-                    address["zoom"] = map_data.get("zoom", 16)
-
-                summary: dict[str, str] = {}
-                if ch_trans.get("summary"):
-                    summary["fi"] = ch_trans["summary"]
-                en_trans = ch.get("translations", {}).get("en", {})
-                if en_trans.get("summary"):
-                    summary["en"] = en_trans["summary"]
-
-                location: LocationDict = {
-                    "type": ch.get("type", ["place"])[0] if ch.get("type") else "place",
-                    "accessibility": list(ch.get("accessibility", ["ac_unknow"])),
-                    "address": address,
-                    "summary": summary,
-                }
-
-                ch_data: ChannelDataDict = {
-                    "location": location,
-                    "schedule": {},
-                }
-
-                events = ch.get("events", [])
-                if events and events[0].get("type") == "1":
-                    ch_data["schedule"] = one_off_schedule(events[0])
-                elif events:
-                    event = events[0]
-                    recurrence = event.get("recurrence", {})
-                    day_times = recurrence.get("daySpecificTimes", [])
-
-                    ch_schedule: ScheduleDict = {
-                        "timezone": event.get("timeZone", "Europe/Helsinki"),
-                        "start_date": timestamp_to_date(event.get("start", 0)),
-                        "end_date": timestamp_to_date(recurrence.get("end", 0)),
-                        "weekly": [
-                            {
-                                "weekday": dt.get("weekday"),
-                                "start_time": dt.get("startTime"),
-                                "end_time": dt.get("endTime"),
-                            }
-                            for dt in day_times
-                        ],
-                    }
-
-                    ch_exclude = [
-                        timestamp_to_date(ts)
-                        for ts in recurrence.get("exclude", [])
-                    ]
-                    if ch_exclude:
-                        ch_schedule["exclude"] = ch_exclude
-
-                    ch_period = recurrence.get("period")
-                    if ch_period and ch_period != "P1W":
-                        ch_schedule["period"] = ch_period
-
-                    ch_data["schedule"] = ch_schedule
-
-                result_channels.append(ch_data)
-
-            result["channels"] = result_channels
+            # Several places/times: everything channel-specific lives under
+            # channels[], and nothing is repeated at the top level.
+            location = result.pop("location", {})
+            if location.get("regions"):
+                result["regions"] = location["regions"]
+            result["channels"] = [self._channel_to_yaml(ch, channel_specs) for ch in channels]
+        elif channels:
+            for key, value in self._channel_to_yaml(channels[0], channel_specs).items():
+                result.setdefault(key, {}).update(value)
 
         return result
+
+    @staticmethod
+    def _map_from_api(activity: dict, specs: list[FieldSpec]) -> dict:
+        """Apply simple field mappings in the API -> YAML direction."""
+        result: dict = {}
+        for spec in specs:
+            value = get_nested(activity, spec.api_path)
+            if value is None:
+                continue
+            if spec.array_wrap and isinstance(value, list) and len(value) == 1:
+                value = value[0]
+            value = Transforms.apply(value, spec.transform, "from_api")
+            set_nested(result, spec.yaml_path, value)
+        return result
+
+    def _channel_to_yaml(self, channel: dict, specs: list[FieldSpec]) -> ChannelDataDict:
+        """Convert one API channel to its location/schedule/registration blocks."""
+        wrapped = {"traits": {"channels": [channel]}}
+        result = self._map_from_api(wrapped, specs)
+
+        event = get_nested(channel, "events[0]") or {}
+        if event.get("type") == "1":
+            result["schedule"] = one_off_schedule(event)
+        elif event:
+            weekly = SpecialCases.handle_weekly_schedule(wrapped, "from_api")
+            if weekly:
+                set_nested(result, "schedule.weekly", weekly)
+            recurrence = event.get("recurrence") or {}
+            exclude = [timestamp_to_date(ts) for ts in recurrence.get("exclude") or []]
+            if exclude:
+                set_nested(result, "schedule.exclude", exclude)
+            period = recurrence_to_period(recurrence)
+            if period != "P1W":
+                set_nested(result, "schedule.period", period)
+
+        # Say "no registration" out loud instead of leaving it to defaults.
+        if channel:
+            registration = result.setdefault("registration", {})
+            registration.setdefault("required", False)
+        return cast(ChannelDataDict, result)

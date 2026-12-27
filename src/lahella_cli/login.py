@@ -12,6 +12,7 @@ from pathlib import Path
 from ruamel.yaml import YAML
 from playwright.sync_api import sync_playwright
 
+from .auth_helper import parse_cookies, update_cookies_in_file
 
 AUTH_FILE = Path.cwd() / "auth.yaml"
 LOGIN_URL = "https://hallinta.lahella.fi/login"
@@ -29,21 +30,6 @@ def load_credentials() -> tuple[str | None, str | None]:
         config = yaml.load(f)
     auth = config.get("auth", {})
     return auth.get("email"), auth.get("password")
-
-
-def update_cookies(cookies: str) -> None:
-    """Update the cookies in auth.yaml."""
-    yaml = YAML()
-    yaml.preserve_quotes = True
-    with open(AUTH_FILE) as f:
-        config = yaml.load(f)
-
-    config["auth"]["cookies"] = cookies
-
-    with open(AUTH_FILE, "w") as f:
-        yaml.dump(config, f)
-
-    print(f"Updated {AUTH_FILE}")
 
 
 def login(email: str, password: str) -> None:
@@ -91,8 +77,7 @@ def login(email: str, password: str) -> None:
         browser.close()
 
         if cookie_parts:
-            cookie_str = ";".join(cookie_parts)
-            update_cookies(cookie_str)
+            update_cookies_in_file(parse_cookies(";".join(cookie_parts)))
             print("Cookies extracted and saved!")
         else:
             print("Warning: No auth cookies found. Login may have failed.")

@@ -49,6 +49,7 @@ events:
         street: Testikatu 1
         postal_code: "00100"
         city: Helsinki
+        state: Uusimaa
         country: FI
     schedule:
       start_date: '2026-01-11'

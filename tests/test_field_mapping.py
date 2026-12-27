@@ -220,8 +220,23 @@ class TestHtmlTextsEqual:
     def test_complex_formatting(self):
         """Should match complex formatted text."""
         html1 = '<p dir="ltr"><strong>Taiji</strong>-kurssi Lauttasaaressa</p>'
-        html2 = '<p>Taiji-kurssi Lauttasaaressa</p>'
+        html2 = '<p><b>Taiji</b>-kurssi  Lauttasaaressa</p>'
         assert html_texts_equal(html1, html2) is True
+
+    @pytest.mark.parametrize(
+        ("html1", "html2"),
+        [
+            ('<p><a href="https://a.fi">x</a></p>', '<p><a href="https://b.fi">x</a></p>'),
+            ("<p><strong>x</strong></p>", "<p>x</p>"),
+            ("<p>Tai Chi</p>", "<p>tai chi</p>"),
+            ("<p>18</p><p>10 e</p>", "<p>1810 e</p>"),
+            ("<ul><li>x</li></ul>", "<p>x</p>"),
+            ("<p>a <em>b</em></p>", "<p>a<em>b</em></p>"),
+        ],
+    )
+    def test_visible_differences_count(self, html1, html2):
+        """Edits a reader would notice must not be mistaken for noise."""
+        assert html_texts_equal(html1, html2) is False
 
     def test_real_world_example(self):
         """Test with realistic course description HTML."""
@@ -595,7 +610,9 @@ class TestSpecialCasesBuildChannel:
 
         result = SpecialCases.build_channel_structure(location, schedule, registration)
 
-        assert result["events"][0]["recurrence"]["period"] == "P2W"
+        # The website's own way of saying "every second week"
+        assert result["events"][0]["recurrence"]["period"] == "P1W"
+        assert result["events"][0]["recurrence"]["gap"] == "P1W"
 
     def test_exclude_converted_to_timestamps(self):
         location = {"address": {"postal_code": "00100"}}
