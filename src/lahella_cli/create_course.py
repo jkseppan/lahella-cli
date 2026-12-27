@@ -10,56 +10,9 @@ import mimetypes
 from pathlib import Path
 
 import httpx
-from ruamel.yaml import YAML
 
 
 BASE_URL = "https://hallinta.lahella.fi"
-
-
-def load_courses(courses_path: Path) -> dict:
-    """Load courses from YAML file. Returns full config with defaults resolved."""
-    yaml = YAML()
-    with open(courses_path) as f:
-        config = yaml.load(f)
-    return config
-
-
-def _titles(course: dict) -> list[str]:
-    """Return the non-empty Finnish and English titles of a course."""
-    title = course.get("title") or {}
-    return [t for t in (title.get("fi"), title.get("en")) if t]
-
-
-def get_course_by_title(config: dict, title: str) -> dict | None:
-    """Find a course by its Finnish or English title (partial match) or by index (1-based)."""
-    courses = config.get("events", [])
-
-    # Try numeric index first (1-based)
-    if title.isdigit():
-        idx = int(title) - 1
-        if 0 <= idx < len(courses):
-            return courses[idx]
-        return None
-
-    # Exact match first
-    for course in courses:
-        if any(title.lower() == t.lower() for t in _titles(course)):
-            return course
-
-    # Then partial match
-    for course in courses:
-        if any(title.lower() in t.lower() for t in _titles(course)):
-            return course
-
-    return None
-
-
-def list_courses(config: dict) -> None:
-    """Print all available courses."""
-    print("Available courses:")
-    for i, course in enumerate(config.get("events", []), 1):
-        title = next(iter(_titles(course)), "Untitled")
-        print(f"  {i}. {title}")
 
 
 def upload_image_for_course(session: httpx.Client, auth: dict, image_path: Path) -> str:

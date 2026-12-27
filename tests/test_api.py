@@ -22,9 +22,6 @@ from lahella_cli.download_activities import (
     TemplateMatcher,
 )
 from lahella_cli.create_course import (
-    load_courses,
-    get_course_by_title,
-    list_courses,
     create_activity,
     update_activity,
     upload_image_for_course,
@@ -258,10 +255,6 @@ events:
          start_time: "11:00"
          end_time: "12:00"
     """.lstrip()
-
-@pytest.fixture
-def sample_events_yaml(sample_events_yaml_txt):
-    return YAML().load(sample_events_yaml_txt)
 
 # =============================================================================
 # DOWNLOAD_ACTIVITIES.PY TESTS
@@ -507,69 +500,6 @@ class TestTemplateMatcher:
 # =============================================================================
 # CREATE_COURSE.PY TESTS
 # =============================================================================
-
-
-class TestLoadCourses:
-    """Tests for load_courses()."""
-
-    def test_load_valid_yaml(self, sample_events_yaml_txt, tmp_path):
-        """Test loading a valid YAML file."""
-        YAML()
-        courses_file = tmp_path / "events.yaml"
-        with open(courses_file, "w") as f:
-            f.write(sample_events_yaml_txt)
-
-        result = load_courses(courses_file)
-
-        assert "events" in result
-        assert len(result["events"]) == 2
-
-
-class TestGetCourseByTitle:
-    """Tests for get_course_by_title()."""
-
-    def test_english_only_title(self, capsys):
-        """English-only courses are found by title and listed by name."""
-        course = {"title": {"en": "Data science meetup"}}
-        config = {"events": [{"title": {"fi": "Jooga"}}, course]}
-
-        assert get_course_by_title(config, "data science meetup") is course
-        assert get_course_by_title(config, "science") is course
-        list_courses(config)
-        assert "2. Data science meetup" in capsys.readouterr().out
-
-    def test_exact_match(self, sample_events_yaml):
-        """Test finding course by exact title."""
-        result = get_course_by_title(sample_events_yaml, "Taiji-kurssi")
-        assert result is not None
-        assert result["title"]["fi"] == "Taiji-kurssi"
-
-    def test_partial_match(self, sample_events_yaml):
-        """Test finding course by partial title."""
-        result = get_course_by_title(sample_events_yaml, "jooga")
-        assert result is not None
-        assert result["title"]["fi"] == "Joogakurssi"
-
-    def test_case_insensitive(self, sample_events_yaml):
-        """Test case-insensitive matching."""
-        result = get_course_by_title(sample_events_yaml, "TAIJI")
-        assert result is not None
-        assert result["title"]["fi"] == "Taiji-kurssi"
-
-    def test_by_index(self, sample_events_yaml):
-        """Test finding course by 1-based index."""
-        result = get_course_by_title(sample_events_yaml, "2")
-        assert result is not None
-        assert result["title"]["fi"] == "Taiji-kurssi"
-
-        result = get_course_by_title(sample_events_yaml, "1")
-        assert result is not None
-        assert result["title"]["fi"] == "Joogakurssi"
-
-    def test_not_found(self, sample_events_yaml):
-        """Test returns None for non-existent course."""
-        result = get_course_by_title(sample_events_yaml, "nonexistent")
-        assert result is None
 
 
 class TestBuildPayload:
