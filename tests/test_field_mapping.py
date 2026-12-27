@@ -16,6 +16,7 @@ from lahella_cli.field_mapping import (
     html_texts_equal,
     # Transform functions
     date_to_timestamp,
+    datetime_to_timestamp,
     timestamp_to_date,
     Transforms,
     # Field specs
@@ -363,12 +364,14 @@ class TestFieldSpec:
         assert len(SCHEDULE_MAPPINGS) > 0
         assert len(REGISTRATION_MAPPINGS) > 0
 
-    def test_required_title_fi(self):
+    def test_no_single_title_language_required(self):
+        # English-only (or Finnish-only) listings are valid; validate_required
+        # checks that at least one title language exists instead.
         title_spec = next(
             (s for s in FIELD_MAPPINGS if s.yaml_path == "title.fi"), None
         )
         assert title_spec is not None
-        assert title_spec.required is True
+        assert title_spec.required is False
 
 
 # =============================================================================
@@ -568,7 +571,11 @@ class TestSpecialCasesBuildChannel:
 
     def test_default_period_is_p1w(self):
         location = {"address": {"postal_code": "00100"}}
-        schedule = {"start_date": "2025-01-15", "end_date": "2025-05-15"}
+        schedule = {
+            "start_date": "2025-01-15",
+            "end_date": "2025-05-15",
+            "weekly": [{"weekday": 2, "start_time": "18:00", "end_time": "19:30"}],
+        }
         registration = {}
 
         result = SpecialCases.build_channel_structure(location, schedule, registration)
@@ -582,6 +589,7 @@ class TestSpecialCasesBuildChannel:
             "start_date": "2025-01-15",
             "end_date": "2025-05-15",
             "period": "P2W",
+            "weekly": [{"weekday": 2, "start_time": "18:00", "end_time": "19:30"}],
         }
         registration = {}
 
@@ -595,6 +603,7 @@ class TestSpecialCasesBuildChannel:
             "start_date": "2025-01-15",
             "end_date": "2025-05-15",
             "exclude": ["2025-02-12", "2025-03-19"],
+            "weekly": [{"weekday": 2, "start_time": "18:00", "end_time": "19:30"}],
         }
         registration = {}
 
@@ -605,6 +614,59 @@ class TestSpecialCasesBuildChannel:
             date_to_timestamp("2025-02-12"),
             date_to_timestamp("2025-03-19"),
         ]
+
+    def test_one_off_event(self):
+        """date/start_time/end_time builds a single event (type 1)."""
+        location = {"address": {"postal_code": "00100"}}
+        schedule = {
+            "date": "2026-08-12",
+            "start_time": "17:30",
+            "end_time": "20:30",
+        }
+
+        result = SpecialCases.build_channel_structure(location, schedule, {})
+
+        event = result["events"][0]
+        assert event["type"] == "1"
+        assert event["recurrence"] == {}
+        assert event["start"] == datetime_to_timestamp("2026-08-12", "17:30")
+        assert event["end"] == datetime_to_timestamp("2026-08-12", "20:30")
+
+    def test_incomplete_weekly_schedule_rejected(self):
+        """No weekly times or no end_date would render as a broken open-ended
+        recurrence on the server, so building the channel must fail."""
+        location = {"address": {"postal_code": "00100"}}
+        for schedule in (
+            {},
+            {"start_date": "2025-01-15"},
+            {"start_date": "2025-01-15", "end_date": "2025-06-15"},
+            {
+                "start_date": "2025-01-15",
+                "weekly": [{"weekday": 2, "start_time": "18:00", "end_time": "19:30"}],
+            },
+        ):
+            with pytest.raises(ValueError):
+                SpecialCases.build_channel_structure(location, schedule, {})
+
+    def test_one_off_roundtrip(self):
+        """One-off schedules should survive yaml -> api -> yaml."""
+        transformer = Transformer()
+        original = {
+            "title": {"en": "Data science meetup"},
+            "location": {"address": {"postal_code": "00520"}},
+            "schedule": {
+                "date": "2026-08-12",
+                "start_time": "17:30",
+                "end_time": "20:30",
+                "timezone": "Europe/Helsinki",
+            },
+            "registration": {"info": {"fi": "", "en": ""}},
+        }
+
+        api_format = transformer.yaml_to_api(original)
+        result = transformer.api_to_yaml(api_format)
+
+        assert result["schedule"] == original["schedule"]
 
 
 # =============================================================================
@@ -617,14 +679,20 @@ class TestTransformerValidation:
 
     def test_validates_required_fields(self):
         transformer = Transformer()
-        course = {}  # Missing title.fi
+        course = {}  # No title in any language
         with pytest.raises(ValueError) as exc_info:
             transformer.validate_required(course)
-        assert "title.fi" in str(exc_info.value)
+        assert "title" in str(exc_info.value)
 
     def test_passes_with_required_fields(self):
         transformer = Transformer()
         course = {"title": {"fi": "Test Course"}}
+        # Should not raise
+        transformer.validate_required(course)
+
+    def test_passes_with_english_only_title(self):
+        transformer = Transformer()
+        course = {"title": {"en": "Test Course"}}
         # Should not raise
         transformer.validate_required(course)
 
@@ -670,7 +738,7 @@ class TestTransformerYamlToApi:
             "schedule": {
                 "start_date": "2025-01-15",
                 "end_date": "2025-05-15",
-                "weekly": [],
+                "weekly": [{"weekday": 2, "start_time": "18:00", "end_time": "19:30"}],
             },
             "registration": {"info": {"fi": "", "en": ""}},
         }
@@ -689,7 +757,7 @@ class TestTransformerYamlToApi:
             "schedule": {
                 "start_date": "2025-01-15",
                 "end_date": "2025-05-15",
-                "weekly": [],
+                "weekly": [{"weekday": 2, "start_time": "18:00", "end_time": "19:30"}],
             },
             "registration": {"info": {"fi": "", "en": ""}},
         }
@@ -710,7 +778,7 @@ class TestTransformerYamlToApi:
             "schedule": {
                 "start_date": "2025-01-15",
                 "end_date": "2025-05-15",
-                "weekly": [],
+                "weekly": [{"weekday": 2, "start_time": "18:00", "end_time": "19:30"}],
             },
             "registration": {"info": {"fi": "", "en": ""}},
         }
@@ -1050,7 +1118,7 @@ class TestTransformerRoundTrip:
             "schedule": {
                 "start_date": "2025-01-15",
                 "end_date": "2025-05-15",
-                "weekly": [],
+                "weekly": [{"weekday": 2, "start_time": "18:00", "end_time": "19:30"}],
                 "exclude": ["2025-02-12", "2025-03-19"],
                 "period": "P2W",
             },
@@ -1072,7 +1140,7 @@ class TestTransformerRoundTrip:
             "schedule": {
                 "start_date": "2025-01-15",
                 "end_date": "2025-05-15",
-                "weekly": [],
+                "weekly": [{"weekday": 2, "start_time": "18:00", "end_time": "19:30"}],
             },
             "registration": {"info": {"fi": "", "en": ""}},
         }

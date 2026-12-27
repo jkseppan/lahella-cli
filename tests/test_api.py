@@ -695,7 +695,11 @@ class TestApplyUpdate:
             "_key": activity_id,
             "title": {"fi": "New Title"},
             "location": {"type": "place", "address": {"street": "Test 1"}},
-            "schedule": {"start_date": "2025-01-15", "end_date": "2025-06-15"},
+            "schedule": {
+                "start_date": "2025-01-15",
+                "end_date": "2025-06-15",
+                "weekly": [{"weekday": 2, "start_time": "18:00", "end_time": "19:30"}],
+            },
         }
 
         httpx_mock.add_response(
@@ -728,7 +732,11 @@ class TestApplyUpdate:
             "_key": activity_id,
             "title": {"fi": "Test"},
             "location": {"type": "place", "address": {"street": "New Street"}},
-            "schedule": {"start_date": "2025-01-15", "end_date": "2025-06-15"},
+            "schedule": {
+                "start_date": "2025-01-15",
+                "end_date": "2025-06-15",
+                "weekly": [{"weekday": 2, "start_time": "18:00", "end_time": "19:30"}],
+            },
         }
 
         httpx_mock.add_response(

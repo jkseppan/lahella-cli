@@ -56,7 +56,11 @@ class LocationDict(TypedDict, total=False):
 
 
 class ScheduleDict(TypedDict, total=False):
-    """Schedule data for a channel."""
+    """Schedule data for a channel.
+
+    Two forms: a weekly recurrence (start_date/end_date/weekly, server event
+    type "4") or a one-off event (date/start_time/end_time, server type "1").
+    """
 
     timezone: str
     start_date: str
@@ -64,6 +68,9 @@ class ScheduleDict(TypedDict, total=False):
     weekly: list[dict[str, Any]]
     exclude: list[str]
     period: str
+    date: str
+    start_time: str
+    end_time: str
 
 
 class ChannelDataDict(TypedDict):
@@ -233,6 +240,31 @@ def timestamp_to_date(ts: int | None) -> str:
     return datetime.fromtimestamp(ts / 1000, tz=HELSINKI_TZ).strftime("%Y-%m-%d")
 
 
+def datetime_to_timestamp(date_str: str, time_str: str) -> int:
+    """Convert YYYY-MM-DD + HH:MM to milliseconds timestamp (Europe/Helsinki)."""
+    dt = datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M").replace(
+        tzinfo=HELSINKI_TZ
+    )
+    return int(dt.timestamp() * 1000)
+
+
+def timestamp_to_time(ts: int | None) -> str:
+    """Convert milliseconds timestamp to HH:MM (Europe/Helsinki local time)."""
+    if ts is None or ts == 0:
+        return ""
+    return datetime.fromtimestamp(ts / 1000, tz=HELSINKI_TZ).strftime("%H:%M")
+
+
+def one_off_schedule(event: dict) -> ScheduleDict:
+    """Convert an API single event (type "1") to the YAML one-off schedule form."""
+    return {
+        "date": timestamp_to_date(event.get("start")),
+        "start_time": timestamp_to_time(event.get("start")),
+        "end_time": timestamp_to_time(event.get("end")),
+        "timezone": event.get("timeZone", "Europe/Helsinki"),
+    }
+
+
 class Transforms:
     """Registry of bidirectional transformations."""
 
@@ -296,7 +328,9 @@ FIELD_MAPPINGS = [
     # --- Title & Translations ---
     # Note: Text fields (summary, description, pricing.info) are stored as HTML
     # and passed through without conversion. Use HTML in YAML files.
-    FieldSpec("title.fi", "traits.translations.fi.name", required=True),
+    # The server accepts a title in any single language, so none is
+    # individually required; validate_required checks at least one exists.
+    FieldSpec("title.fi", "traits.translations.fi.name"),
     FieldSpec("title.en", "traits.translations.en.name"),
     FieldSpec("summary.fi", "traits.translations.fi.summary"),
     FieldSpec("summary.en", "traits.translations.en.summary"),
@@ -576,37 +610,59 @@ class SpecialCases:
             "country": address.get("country", "FI"),
         }
 
-        day_specific_times = [
-            {
-                "weekday": weekly["weekday"],
-                "startTime": weekly["start_time"],
-                "endTime": weekly["end_time"],
+        timezone = schedule.get("timezone", "Europe/Helsinki")
+        if schedule.get("date"):
+            # One-off event ("tapahtuma"): full start/end datetimes, no recurrence.
+            start_time = schedule.get("start_time", "00:00")
+            event = {
+                "start": datetime_to_timestamp(schedule["date"], start_time),
+                "end": datetime_to_timestamp(
+                    schedule["date"], schedule.get("end_time") or start_time
+                ),
+                "timeZone": timezone,
+                "type": "1",  # Single event
+                "recurrence": {},
             }
-            for weekly in schedule.get("weekly", [])
-        ]
+        else:
+            # Weekly recurring ("säännöllinen toiminta"). The server renders a
+            # schedule with no weekly times or no end date as a broken
+            # open-ended recurrence (1000 occurrences at garbage times), so
+            # refuse to build one.
+            if not schedule.get("weekly") or not schedule.get("end_date"):
+                raise ValueError(
+                    "schedule needs either date/start_time/end_time (one-off "
+                    "event) or start_date/end_date/weekly (weekly recurrence)"
+                )
+            day_specific_times = [
+                {
+                    "weekday": weekly["weekday"],
+                    "startTime": weekly["start_time"],
+                    "endTime": weekly["end_time"],
+                }
+                for weekly in schedule.get("weekly", [])
+            ]
 
-        recurrence = {
-            "period": schedule.get("period", "P1W"),
-            "exclude": [
-                date_to_timestamp(d) for d in schedule.get("exclude", [])
-            ],
-            "end": date_to_timestamp(schedule.get("end_date", "")),
-            "daySpecificTimes": day_specific_times,
-        }
+            recurrence = {
+                "period": schedule.get("period", "P1W"),
+                "exclude": [
+                    date_to_timestamp(d) for d in schedule.get("exclude", [])
+                ],
+                "end": date_to_timestamp(schedule.get("end_date", "")),
+                "daySpecificTimes": day_specific_times,
+            }
+            event = {
+                "start": date_to_timestamp(schedule.get("start_date", "")),
+                "timeZone": timezone,
+                "type": "4",  # Weekly recurring
+                "recurrence": recurrence,
+            }
 
         reg_info = registration.get("info", {})
 
         return {
             "id": str(uuid.uuid4()),
             "type": [location.get("type", "place")],
-            "events": [
-                {
-                    "start": date_to_timestamp(schedule.get("start_date", "")),
-                    "timeZone": schedule.get("timezone", "Europe/Helsinki"),
-                    "type": "4",  # Weekly recurring
-                    "recurrence": recurrence,
-                }
-            ],
+            "events": [event],
             "translations": {
                 "fi": {
                     "summary": location.get("summary", {}).get("fi", ""),
@@ -690,6 +746,8 @@ class Transformer:
                 value = get_nested(course, spec.yaml_path)
                 if value is None or value == "":
                     missing.append(spec.yaml_path)
+        if not any(get_nested(course, f"title.{loc}") for loc in ("fi", "en")):
+            missing.append("title (in at least one language)")
         if missing:
             raise ValueError(f"Missing required fields: {', '.join(missing)}")
 
@@ -803,6 +861,10 @@ class Transformer:
         if period and period != "P1W":
             set_nested(result, "schedule.period", period)
 
+        event = get_nested(activity, "traits.channels[0].events[0]") or {}
+        if event.get("type") == "1":
+            result["schedule"] = one_off_schedule(event)
+
         channels = get_nested(activity, "traits.channels", [])
         if len(channels) > 1:
             result_channels: list[ChannelDataDict] = []
@@ -844,7 +906,9 @@ class Transformer:
                 }
 
                 events = ch.get("events", [])
-                if events:
+                if events and events[0].get("type") == "1":
+                    ch_data["schedule"] = one_off_schedule(events[0])
+                elif events:
                     event = events[0]
                     recurrence = event.get("recurrence", {})
                     day_times = recurrence.get("daySpecificTimes", [])

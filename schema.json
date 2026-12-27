@@ -170,10 +170,6 @@
     },
     "schedule": {
       "type": "object",
-      "required": [
-        "start_date",
-        "end_date"
-      ],
       "properties": {
         "start_date": {
           "type": "string",
@@ -221,8 +217,39 @@
             "format": "date"
           },
           "description": "Dates to exclude (YYYY-MM-DD)"
+        },
+        "date": {
+          "type": "string",
+          "format": "date",
+          "description": "One-off event date (YYYY-MM-DD). Use with start_time/end_time; server event type 1"
+        },
+        "start_time": {
+          "type": "string",
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$",
+          "description": "One-off event start (HH:MM, 24-hour)"
+        },
+        "end_time": {
+          "type": "string",
+          "pattern": "^[0-2][0-9]:[0-5][0-9]$",
+          "description": "One-off event end (HH:MM, 24-hour)"
         }
-      }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "date",
+            "start_time",
+            "end_time"
+          ]
+        },
+        {
+          "required": [
+            "start_date",
+            "end_date",
+            "weekly"
+          ]
+        }
+      ]
     },
     "scheduleDefaults": {
       "type": "object",

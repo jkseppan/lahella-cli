@@ -368,7 +368,19 @@ Format: `city/COUNTRY/City`, `state/COUNTRY/State` where COUNTRY is FI
 
 ### Schedule Format
 
-**Weekly recurring:**
+**One-off event** ("tapahtuma" in the web interface):
+
+```yaml
+schedule:
+  date: '2026-08-12'
+  start_time: "17:30"
+  end_time: "20:30"
+  timezone: Europe/Helsinki
+```
+
+**Weekly recurring** ("säännöllinen toiminta"; needs `end_date` and at least
+one `weekly` entry — an open-ended recurrence renders brokenly on the site,
+so the tool refuses to build one):
 ```yaml
 schedule:
   start_date: '2026-01-11'

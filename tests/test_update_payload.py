@@ -43,7 +43,11 @@ class TestBuildUpdatePayload:
         local = {
             "title": {"fi": "Test"},
             "location": {"type": "place", "address": {"street": "Test 1"}},
-            "schedule": {"start_date": "2025-01-15", "end_date": "2025-06-15"},
+            "schedule": {
+                "start_date": "2025-01-15",
+                "end_date": "2025-06-15",
+                "weekly": [{"weekday": 1, "start_time": "18:00", "end_time": "19:00"}],
+            },
         }
         server_activity = {
             "_key": "abc123",
@@ -65,7 +69,11 @@ class TestBuildUpdatePayload:
                 ]
             },
             "location": {"type": "place", "address": {"street": "Test 1"}},
-            "schedule": {"start_date": "2025-01-15", "end_date": "2025-06-15"},
+            "schedule": {
+                "start_date": "2025-01-15",
+                "end_date": "2025-06-15",
+                "weekly": [{"weekday": 1, "start_time": "18:00", "end_time": "19:00"}],
+            },
         }
         server_activity = {
             "_key": "abc123",
@@ -95,7 +103,11 @@ class TestBuildUpdatePayload:
                 ]
             },
             "location": {"type": "place", "address": {"street": "Test 1"}},
-            "schedule": {"start_date": "2025-01-15", "end_date": "2025-06-15"},
+            "schedule": {
+                "start_date": "2025-01-15",
+                "end_date": "2025-06-15",
+                "weekly": [{"weekday": 1, "start_time": "18:00", "end_time": "19:00"}],
+            },
         }
         server_activity = {
             "_key": "abc123",
@@ -120,7 +132,11 @@ class TestBuildUpdatePayload:
             "title": {"fi": "Test"},
             "image": {"id": "photo123", "alt": "Test image"},
             "location": {"type": "place", "address": {"street": "Test 1"}},
-            "schedule": {"start_date": "2025-01-15", "end_date": "2025-06-15"},
+            "schedule": {
+                "start_date": "2025-01-15",
+                "end_date": "2025-06-15",
+                "weekly": [{"weekday": 1, "start_time": "18:00", "end_time": "19:00"}],
+            },
         }
         server_activity = {
             "_key": "abc123",
@@ -137,7 +153,11 @@ class TestBuildUpdatePayload:
             "title": {"fi": "Test"},
             "image": {"path": "new.jpg", "alt": "New image"},
             "location": {"type": "place", "address": {"street": "Test 1"}},
-            "schedule": {"start_date": "2025-01-15", "end_date": "2025-06-15"},
+            "schedule": {
+                "start_date": "2025-01-15",
+                "end_date": "2025-06-15",
+                "weekly": [{"weekday": 1, "start_time": "18:00", "end_time": "19:00"}],
+            },
         }
         server_activity = {
             "_key": "abc123",
@@ -156,7 +176,11 @@ class TestBuildUpdatePayload:
             "_key": "abc123",
             "title": {"fi": "Test"},
             "location": {"type": "place", "address": {"street": "Test 1"}},
-            "schedule": {"start_date": "2025-01-15", "end_date": "2025-06-15"},
+            "schedule": {
+                "start_date": "2025-01-15",
+                "end_date": "2025-06-15",
+                "weekly": [{"weekday": 1, "start_time": "18:00", "end_time": "19:00"}],
+            },
         }
         server_activity = {
             "_key": "abc123",
@@ -176,10 +200,19 @@ class TestMultipleChannels:
         local = {
             "title": {"fi": "Multi-location"},
             "channels": [
-                {"location": {"address": {"street": "Location A"}}},
-                {"location": {"address": {"street": "Location B"}}},
+                {
+                    "location": {"address": {"street": "Location A"}},
+                    "schedule": {"date": "2025-01-15", "start_time": "18:00", "end_time": "19:00"},
+                },
+                {
+                    "location": {"address": {"street": "Location B"}},
+                    "schedule": {
+                        "start_date": "2025-01-15",
+                        "end_date": "2025-06-15",
+                        "weekly": [{"weekday": 1, "start_time": "18:00", "end_time": "19:00"}],
+                    },
+                },
             ],
-            "schedule": {"start_date": "2025-01-15", "end_date": "2025-06-15"},
         }
         server_activity = {
             "_key": "abc123",
