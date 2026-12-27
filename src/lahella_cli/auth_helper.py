@@ -12,6 +12,7 @@ import httpx
 from filelock import FileLock
 from ruamel.yaml import YAML
 
+from . import __version__
 from .yaml_file import load_round_trip, save_round_trip
 
 
@@ -127,7 +128,7 @@ def get_authenticated_session(auto_refresh: bool = True) -> httpx.Client:
     session = httpx.Client(timeout=60.0)
     session.cookies.update(cookies)
     session.headers.update({
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+        "User-Agent": f"lahella-cli/{__version__} (+https://github.com/jkseppan/lahella-cli)",
         "Origin": BASE_URL,
     })
 

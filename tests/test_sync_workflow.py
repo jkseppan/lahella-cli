@@ -118,12 +118,14 @@ class FakeServer:
             ]),
         }
         self.requests = []
+        self.user_agents = set()
         self.expired = False
         self.ignore_updates = False
         self.after_get = None
 
     def __call__(self, request):
         assert request.url.host == "hallinta.lahella.fi"
+        self.user_agents.add(request.headers["user-agent"])
         body = request.read()
         method, path = request.method, request.url.path
         self.requests.append((method, path, body))
@@ -457,6 +459,12 @@ def test_token_refresh_does_not_pollute_output(server):
     server.expired = True
     result = run("download", "--format", "json")
     assert len(json.loads(result.stdout)) == 3
+
+
+def test_requests_identify_the_tool(server):
+    run("list")
+    assert server.user_agents
+    assert all(ua.startswith("lahella-cli/") for ua in server.user_agents)
 
 
 def test_templates_never_add_content(server, tmp_path):

@@ -815,3 +815,385 @@ class TestServerGeneratedFields:
         diffs = diff_activities(local, server)
 
         assert diffs == []
+
+
+# =============================================================================
+# ROUNDTRIP IDEMPOTENCY TESTS
+# =============================================================================
+
+
+class TestDownloadSyncIdempotency:
+    """
+    Tests that download → sync produces no diffs.
+
+    This verifies the invariant: if we download an activity from the server,
+    apply template matching, and then compare it against the server again,
+    there should be zero differences.
+
+    These tests catch asymmetries between:
+    - convert_activity_to_yaml_schema() (used by download)
+    - diff_activities() (used by sync)
+    - template matching (which can add/remove fields via anchors)
+    """
+
+    def _simulate_download_sync(
+        self, api_activity: dict, template_yaml: str | None = None
+    ) -> list:
+        """
+        Simulate the download → sync workflow and return any diffs.
+
+        Args:
+            api_activity: Activity dict as returned by the server API
+            template_yaml: Optional YAML content for template matching
+
+        Returns:
+            List of diffs (should be empty for idempotent roundtrip)
+        """
+        from lahella_cli.download_activities import (
+            convert_activity_to_yaml_schema,
+            TemplateMatcher,
+        )
+        from lahella_cli.activity_diff import diff_activities
+        from pathlib import Path
+        import tempfile
+
+        downloaded_yaml = convert_activity_to_yaml_schema(api_activity)
+
+        if template_yaml:
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".yaml", delete=False
+            ) as f:
+                f.write(template_yaml)
+                f.flush()
+                matcher = TemplateMatcher(Path(f.name))
+                downloaded_yaml = matcher.apply_partial_matching(downloaded_yaml)
+                downloaded_yaml = matcher.apply_anchors(downloaded_yaml)
+            Path(f.name).unlink()
+
+        server_yaml = convert_activity_to_yaml_schema(api_activity)
+
+        return diff_activities(dict(downloaded_yaml), server_yaml)
+
+    def test_minimal_activity_roundtrip(self):
+        """Minimal activity with only required fields should roundtrip cleanly."""
+        api_activity = {
+            "_key": "12345",
+            "traits": {
+                "type": "hobby",
+                "requiredLocales": ["fi"],
+                "translations": {
+                    "fi": {"name": "Testikurssi"},
+                },
+                "theme": ["ht_urheilu"],
+                "format": ["hm_harrastukset"],
+                "channels": [
+                    {
+                        "id": "ch-1",
+                        "type": ["place"],
+                        "registrationRequired": True,
+                        "events": [
+                            {
+                                "start": 1737100800000,
+                                "timeZone": "Europe/Helsinki",
+                                "type": "4",
+                                "recurrence": {
+                                    "period": "P1W",
+                                    "end": 1747526400000,
+                                    "daySpecificTimes": [
+                                        {"weekday": 2, "startTime": "18:00", "endTime": "19:30"}
+                                    ],
+                                    "exclude": [],
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+
+        diffs = self._simulate_download_sync(api_activity)
+
+        assert diffs == [], f"Expected no diffs, got: {diffs}"
+
+    def test_partial_registration_roundtrip(self):
+        """Activity with only registrationRequired (no url/email/info) should roundtrip."""
+        api_activity = {
+            "_key": "12345",
+            "traits": {
+                "type": "hobby",
+                "requiredLocales": ["fi"],
+                "translations": {"fi": {"name": "Test"}},
+                "theme": ["ht_urheilu"],
+                "format": ["hm_harrastukset"],
+                "channels": [
+                    {
+                        "id": "ch-1",
+                        "type": ["place"],
+                        "registrationRequired": True,
+                        "events": [
+                            {
+                                "start": 1737100800000,
+                                "timeZone": "Europe/Helsinki",
+                                "type": "4",
+                                "recurrence": {
+                                    "period": "P1W",
+                                    "end": 1747526400000,
+                                    "daySpecificTimes": [
+                                        {"weekday": 1, "startTime": "10:00", "endTime": "11:00"}
+                                    ],
+                                    "exclude": [],
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+
+        template = """\
+defaults:
+  registration: &registration_full
+    required: true
+    url: https://example.com/register
+    email: info@example.com
+    info:
+      fi: Registration info
+
+courses: []
+"""
+
+        diffs = self._simulate_download_sync(api_activity, template)
+
+        assert diffs == [], f"Expected no diffs, got: {diffs}"
+
+    def test_full_registration_roundtrip(self):
+        """Activity with full registration fields should roundtrip cleanly."""
+        api_activity = {
+            "_key": "12345",
+            "traits": {
+                "type": "hobby",
+                "requiredLocales": ["fi"],
+                "translations": {
+                    "fi": {
+                        "name": "Test",
+                        "registration": "<p>Ilmoittaudu</p>",
+                    },
+                },
+                "theme": ["ht_urheilu"],
+                "format": ["hm_harrastukset"],
+                "channels": [
+                    {
+                        "id": "ch-1",
+                        "type": ["place"],
+                        "registrationRequired": True,
+                        "registrationUrl": "https://example.com",
+                        "registrationEmail": "test@example.com",
+                        "events": [
+                            {
+                                "start": 1737100800000,
+                                "timeZone": "Europe/Helsinki",
+                                "type": "4",
+                                "recurrence": {
+                                    "period": "P1W",
+                                    "end": 1747526400000,
+                                    "daySpecificTimes": [
+                                        {"weekday": 1, "startTime": "10:00", "endTime": "11:00"}
+                                    ],
+                                    "exclude": [],
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+
+        diffs = self._simulate_download_sync(api_activity)
+
+        assert diffs == [], f"Expected no diffs, got: {diffs}"
+
+    def test_location_with_partial_address_roundtrip(self):
+        """Activity with partial address (no city/state/country) should roundtrip."""
+        api_activity = {
+            "_key": "12345",
+            "traits": {
+                "type": "hobby",
+                "requiredLocales": ["fi"],
+                "translations": {"fi": {"name": "Test"}},
+                "theme": ["ht_urheilu"],
+                "format": ["hm_harrastukset"],
+                "channels": [
+                    {
+                        "id": "ch-1",
+                        "type": ["place"],
+                        "translations": {
+                            "fi": {
+                                "address": {
+                                    "postalCode": "00100",
+                                }
+                            }
+                        },
+                        "registrationRequired": True,
+                        "events": [
+                            {
+                                "start": 1737100800000,
+                                "timeZone": "Europe/Helsinki",
+                                "type": "4",
+                                "recurrence": {
+                                    "period": "P1W",
+                                    "end": 1747526400000,
+                                    "daySpecificTimes": [
+                                        {"weekday": 1, "startTime": "10:00", "endTime": "11:00"}
+                                    ],
+                                    "exclude": [],
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+
+        template = """\
+defaults:
+  address: &address_defaults
+    city: Helsinki
+    state: Uusimaa
+    country: FI
+    zoom: 16
+
+courses: []
+"""
+
+        diffs = self._simulate_download_sync(api_activity, template)
+
+        assert diffs == [], f"Expected no diffs, got: {diffs}"
+
+    def test_activity_with_schedule_exclusions_roundtrip(self):
+        """Activity with schedule exclusions should roundtrip cleanly."""
+        api_activity = {
+            "_key": "12345",
+            "traits": {
+                "type": "hobby",
+                "requiredLocales": ["fi"],
+                "translations": {"fi": {"name": "Test"}},
+                "theme": ["ht_urheilu"],
+                "format": ["hm_harrastukset"],
+                "channels": [
+                    {
+                        "id": "ch-1",
+                        "type": ["place"],
+                        "registrationRequired": True,
+                        "events": [
+                            {
+                                "start": 1737100800000,
+                                "timeZone": "Europe/Helsinki",
+                                "type": "4",
+                                "recurrence": {
+                                    "period": "P1W",
+                                    "end": 1747526400000,
+                                    "daySpecificTimes": [
+                                        {"weekday": 1, "startTime": "10:00", "endTime": "11:00"}
+                                    ],
+                                    "exclude": [1738310400000, 1740729600000],
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+
+        diffs = self._simulate_download_sync(api_activity)
+
+        assert diffs == [], f"Expected no diffs, got: {diffs}"
+
+    def test_activity_with_demographics_roundtrip(self):
+        """Activity with demographic data should roundtrip cleanly."""
+        api_activity = {
+            "_key": "12345",
+            "traits": {
+                "type": "hobby",
+                "requiredLocales": ["fi"],
+                "translations": {"fi": {"name": "Test"}},
+                "theme": ["ht_urheilu"],
+                "format": ["hm_harrastukset"],
+                "demographic": ["ageGroup/range:18-29", "ageGroup/range:30-64", "gender/gender"],
+                "channels": [
+                    {
+                        "id": "ch-1",
+                        "type": ["place"],
+                        "registrationRequired": True,
+                        "events": [
+                            {
+                                "start": 1737100800000,
+                                "timeZone": "Europe/Helsinki",
+                                "type": "4",
+                                "recurrence": {
+                                    "period": "P1W",
+                                    "end": 1747526400000,
+                                    "daySpecificTimes": [
+                                        {"weekday": 1, "startTime": "10:00", "endTime": "11:00"}
+                                    ],
+                                    "exclude": [],
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+
+        diffs = self._simulate_download_sync(api_activity)
+
+        assert diffs == [], f"Expected no diffs, got: {diffs}"
+
+    def test_activity_with_contacts_roundtrip(self):
+        """Activity with contacts should roundtrip cleanly."""
+        api_activity = {
+            "_key": "12345",
+            "traits": {
+                "type": "hobby",
+                "requiredLocales": ["fi"],
+                "translations": {"fi": {"name": "Test"}},
+                "theme": ["ht_urheilu"],
+                "format": ["hm_harrastukset"],
+                "contacts": [
+                    {
+                        "type": "email",
+                        "value": "test@example.com",
+                        "id": "contact-1",
+                        "translations": {
+                            "fi": {"description": "Lisätietoja"},
+                            "en": {"description": "More info"},
+                        },
+                    }
+                ],
+                "channels": [
+                    {
+                        "id": "ch-1",
+                        "type": ["place"],
+                        "registrationRequired": True,
+                        "events": [
+                            {
+                                "start": 1737100800000,
+                                "timeZone": "Europe/Helsinki",
+                                "type": "4",
+                                "recurrence": {
+                                    "period": "P1W",
+                                    "end": 1747526400000,
+                                    "daySpecificTimes": [
+                                        {"weekday": 1, "startTime": "10:00", "endTime": "11:00"}
+                                    ],
+                                    "exclude": [],
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+        }
+
+        diffs = self._simulate_download_sync(api_activity)
+
+        assert diffs == [], f"Expected no diffs, got: {diffs}"

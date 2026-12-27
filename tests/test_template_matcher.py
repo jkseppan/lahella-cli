@@ -195,6 +195,34 @@ class TestAnchorMatching:
         # All fields match, so no overrides needed
         assert overrides == {}
 
+    def test_rejects_partial_match_when_anchor_has_extra_fields(self, tmp_path):
+        """Should NOT use merge key when anchor has fields object doesn't have."""
+        content = """\
+defaults:
+  registration: &registration_full
+    required: true
+    url: https://example.com/register
+    email: info@example.com
+    info:
+      fi: Registration info
+      en: Registration info
+
+courses: []
+"""
+        template_file = tmp_path / "template.yaml"
+        template_file.write_text(content)
+        matcher = TemplateMatcher(template_file)
+
+        # Object has only 'required' field, anchor has 4 extra fields
+        obj = {"required": True}
+
+        anchor, overrides, matched = matcher.find_partial_match(obj)
+        # Should reject this match because anchor has fields (url, email, info)
+        # that object doesn't have - using merge would add unwanted fields
+        assert anchor is None
+        assert overrides == {}
+        assert matched == set()
+
 
 # =============================================================================
 # PHASE 2: USE ALIASES IN OUTPUT
