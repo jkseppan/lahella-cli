@@ -622,7 +622,7 @@ def test_becoming_continuous_removes_exceptional_sessions_only_by_hand(server, e
         ({"start_date": "2027-01-01", "end_date": "2027-05-31"}, "needs either"),
         ({"start_date": "2027-01-01", "period": "P1D"}, "needs either"),
         ({**CONTINUOUS, "end_date": "2026-12-31"}, "end_date is before start_date"),
-        ({**CONTINUOUS, "end_date": "2027-02-30"}, "must be in range"),
+        ({**CONTINUOUS, "end_date": "2027-02-30"}, "no such date as 2027-02-30"),
     ],
 )
 def test_mistakes_in_continuous_periods(new_events, schedule, message):
@@ -903,7 +903,7 @@ def test_init_protects_credentials(tmp_path, monkeypatch):
         ("      city: Espoo\n", "", "missing city"),
         ("      coordinates: [24.7, 60.2]\n", "", "missing coordinates"),
         ("[24.7, 60.2]", "[60.2, 24.7]", "longitude comes first"),
-        ("2027-05-04", "2027-02-31", "day 31 must be in range"),
+        ("2027-05-04", "2027-02-31", "no such date as 2027-02-31"),
         ("{fi: Uusi kurssi}", "{fi: ' '}", "title.fi: empty"),
         ("  location:", "  registration: {url: oops}\n  location:", "not a web address"),
         ("  location:", "  registration: {email: a.example.com}\n  location:", "not an e-mail"),

@@ -16,6 +16,7 @@ from ruamel.yaml.comments import CommentedMap, CommentedSeq, merge_attrib
 from ruamel.yaml.mergevalue import MergeValue
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
+from . import __version__
 from .auth_helper import BASE_URL
 from .activity_diff import diff_activities
 from .field_mapping import LOCALES, Transformer, html_texts_equal
@@ -24,7 +25,8 @@ from .yaml_file import dump_to_string
 
 EVENTS_FILE = Path("events.yaml")
 SCHEMA_URL = (
-    "https://raw.githubusercontent.com/jkseppan/lahella-cli/master/src/lahella_cli/schema.json"
+    "https://raw.githubusercontent.com/jkseppan/lahella-cli/"
+    f"v{__version__}/src/lahella_cli/schema.json"
 )
 
 

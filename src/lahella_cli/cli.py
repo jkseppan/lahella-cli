@@ -35,6 +35,7 @@ from .download_activities import (
 from .example import example_events
 from .field_mapping import LOCALES, normalize_text
 from .images import PendingImage, pending_image
+from .options import NAMES, Options, OptionsUnavailableError, load_options
 from .sync_activities import (
     ChangedMeanwhileError,
     apply_plan,
@@ -43,7 +44,7 @@ from .sync_activities import (
     is_open_on_website,
 )
 from .update_payload import build_payload, plan_update
-from .validate import check_document, describe_schedule, new_problems, validate_event
+from .validate import SCHEMA, check_document, describe_schedule, new_problems, validate_event
 from .yaml_file import (
     RoundTripYAML,
     dump_to_string,
@@ -212,9 +213,22 @@ def _show_problems(title: str, errors: list[str], warnings: list[str]) -> None:
             click.echo(f"{title}: {label}: {message}", err=True)
 
 
+def _load_options() -> Options | None:
+    """Get the lists of themes and so on, or None (with a warning) if that fails."""
+    try:
+        return load_options()
+    except OptionsUnavailableError as e:
+        click.echo(
+            f"warning: could not fetch the options from Lähellä.fi ({e}), so themes, regions "
+            "and other codes are not checked",
+            err=True,
+        )
+        return None
+
+
 def _check_or_abort(event: dict) -> None:
     """Validate an event before creating it."""
-    report = validate_event(event)
+    report = validate_event(event, _load_options())
     _show_problems(_display_title(event), report.errors, report.warnings)
     if report.errors:
         raise click.ClickException("Fix the errors above first; nothing was sent.")
@@ -456,7 +470,7 @@ def download(output: Path | None, fmt: str, templates: Path, force: bool, id_: s
 @click.option("--strict", is_flag=True, help="Treat warnings as errors.")
 @click.pass_context
 def validate(ctx: click.Context, selector: str | None, file_: Path, strict: bool) -> None:
-    """Check local events for mistakes, without contacting the server.
+    """Check local events for mistakes, without logging in.
 
     Prints when each event takes place, so that wrong dates stand out. Exits
     with status 1 if there are errors, or with --strict also if there are
@@ -464,10 +478,12 @@ def validate(ctx: click.Context, selector: str | None, file_: Path, strict: bool
     """
     _yaml, _config, events = _load_events_config(file_)
     selected = [resolve_event(events, selector)] if selector else events
-    n_errors = n_warnings = 0
+    options = _load_options()
+    n_errors = 0
+    n_warnings = 0 if options else 1
     for event in selected:
         title = _display_title(event)
-        report = validate_event(event)
+        report = validate_event(event, options)
         errors = list(report.errors)
         try:
             pending_image(event, file_.parent)
@@ -489,6 +505,56 @@ def validate(ctx: click.Context, selector: str | None, file_: Path, strict: bool
             f"{len(selected)} event(s), {n_errors} error(s), {n_warnings} warning(s)"
         )
     _exit(ctx, 1 if n_errors or (strict and n_warnings) else 0)
+
+
+def _fresh_options() -> Options:
+    try:
+        return load_options(max_age=0)
+    except OptionsUnavailableError as e:
+        raise click.ClickException(f"Could not fetch the options from Lähellä.fi: {e}") from e
+
+
+@cli.command("options")
+@click.argument("kind", type=click.Choice(list(NAMES)), required=False)
+@click.option("--search", metavar="TEXT", help="Show only codes or labels with this text.")
+def options_cmd(kind: str | None, search: str | None) -> None:
+    """List the codes that Lähellä.fi offers for themes, regions and so on.
+
+    They come from the public API of Lähellä.fi. The labels are in Finnish.
+    """
+    options = _fresh_options()
+    text = normalize_text(search or "")
+    for name in [kind] if kind else NAMES:
+        found = {
+            code: label
+            for code, label in options.labels[NAMES[name]].items()
+            if text in normalize_text(code) or text in normalize_text(label)
+        }
+        if not kind:
+            if not found:
+                continue
+            click.echo(f"{name}:")
+        width = max((len(code) for code in found), default=0)
+        for code, label in found.items():
+            click.echo(f"{'' if kind else '  '}{code:{width}}  {label}")
+
+
+@cli.command("schema")
+@click.option(
+    "-o", "--output", type=click.Path(dir_okay=False, path_type=Path), help="File to write."
+)
+def schema_cmd(output: Path | None) -> None:
+    """Write a JSON schema with all the current codes, for completion in an editor.
+
+    To use it, start the events file with
+    `# yaml-language-server: $schema=FILE`.
+    """
+    text = json.dumps(_fresh_options().add_to(SCHEMA), indent=2, ensure_ascii=False) + "\n"
+    if output:
+        write_atomic(output, text)
+        click.echo(f"Wrote {output}")
+    else:
+        click.echo(text, nl=False)
 
 
 @cli.command()
@@ -643,6 +709,7 @@ def sync(
     n_applied = 0
     had_errors = False
     unchanged: list[dict] = []
+    options = _load_options()
 
     for local in selected:
         title = _display_title(local)
@@ -654,9 +721,9 @@ def sync(
 
         try:
             server_activity = fetch_own_activity(session, server_key, group_id)
-            report = validate_event(local)
+            report = validate_event(local, options)
             # Do not complain about oddities that are already on the server.
-            known = validate_event(convert_activity_to_yaml_schema(server_activity))
+            known = validate_event(convert_activity_to_yaml_schema(server_activity), options)
             errors = new_problems(report.errors, known.errors)
             _show_problems(title, errors, new_problems(report.warnings, known.warnings))
             if errors:

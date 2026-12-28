@@ -17,6 +17,7 @@ from typing import Any
 from jsonschema import Draft7Validator
 
 from .field_mapping import CONTINUOUS, LOCALES, extract_html_text, get_nested
+from .options import Options
 
 # Text lengths the website's form allows, counted without markup.
 MAX_LENGTHS = {"title": 60, "summary": 150, "description": 2500, "pricing.info": 500}
@@ -57,7 +58,11 @@ def _load_schema() -> dict:
 
 
 SCHEMA = _load_schema()
-_EVENT_VALIDATOR: Any = Draft7Validator({"$ref": "#/$defs/event", "$defs": SCHEMA["$defs"]})
+
+
+def _event_validator(options: Options | None) -> Any:
+    schema = options.add_to(SCHEMA) if options else SCHEMA
+    return Draft7Validator({"$ref": "#/$defs/event", "$defs": schema["$defs"]})
 
 
 def _suggest(word: Any, options: list) -> str:
@@ -216,12 +221,23 @@ def _check_address(address: dict, where: str, report: Report) -> None:
         report.warnings.append(f"{where}.coordinates: {coordinates} is not in Finland")
 
 
+def _is_date(text: str) -> bool:
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
 def _check_schedule(schedule: dict, where: str, report: Report) -> None:
+    dates = [schedule[k] for k in ("date", "start_date", "end_date") if schedule.get(k)]
+    wrong = [d for d in [*dates, *schedule.get("exclude", [])] if not _is_date(d)]
+    if wrong:
+        report.errors.append(f"{where}: there is no such date as {', '.join(wrong)}")
+        return
     try:
         days = sessions(schedule)
         without_exclusions = sessions({**schedule, "exclude": []})
-        if schedule.get("end_date"):
-            date.fromisoformat(schedule["end_date"])  # is it a real date?
     except (ValueError, OverflowError) as e:
         report.errors.append(f"{where}: {e}")
         return
@@ -267,12 +283,17 @@ def _check_schedule(schedule: dict, where: str, report: Report) -> None:
             report.warnings.append(f"{where}: exclude {d} ({weekday}) has no session to cancel")
 
 
-def validate_event(event: dict) -> Report:
-    """Check one event from the YAML file."""
+def validate_event(event: dict, options: Options | None = None) -> Report:
+    """
+    Check one event from the YAML file.
+
+    Without options, themes and other codes only need to look right.
+    """
     event = _plain(event)
     report = Report()
     malformed = set()
-    for error in sorted(_EVENT_VALIDATOR.iter_errors(event), key=lambda e: str(e.absolute_path)):
+    found = _event_validator(options).iter_errors(event)
+    for error in sorted(found, key=lambda e: str(e.absolute_path)):
         report.errors += _describe(error)
         malformed.add(tuple(error.absolute_path))
 
