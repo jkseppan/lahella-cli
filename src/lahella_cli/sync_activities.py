@@ -2,58 +2,65 @@
 """
 Push one local event to the server and check that the server kept it.
 
-Library functions backing the ``lahella sync`` subcommand.
+Library functions backing the ``lahella sync`` and ``lahella create`` subcommands.
 """
+
+import time
 
 import httpx
 
 from .create_course import update_activity
 from .download_activities import fetch_activity_by_id
-from .update_payload import UpdatePlan, missing_after_update, plan_update
+from .update_payload import UpdatePlan, problems_after_sending
+
+# How long the website considers an activity to be in use after opening it.
+LOCK_MS = 10 * 60 * 1000
 
 
-def apply_update(
-    session: httpx.Client,
-    local: dict,
-    server_activity: dict,
-    group_id: str,
-    new_photo_id: str | None = None,
+class ChangedMeanwhileError(Exception):
+    """The activity was edited, or opened for editing, after the update was planned."""
+
+
+def fetch_own_activity(session: httpx.Client, activity_id: str, group_id: str) -> dict:
+    """Fetch an activity, making sure that it belongs to the right organisation."""
+    activity = fetch_activity_by_id(session, activity_id)
+    owner = activity.get("group")
+    if str(owner) != str(group_id):
+        raise ValueError(
+            f"the activity belongs to group {owner or '(unknown)'}, "
+            f"but auth.yaml is for group {group_id}"
+        )
+    return activity
+
+
+def is_open_on_website(activity: dict) -> bool:
+    return time.time() * 1000 - (activity.get("lockedAt") or 0) < LOCK_MS
+
+
+def _revision(activity: dict) -> object:
+    """What must not change between planning and sending."""
+    return activity.get("_rev") or {
+        k: v for k, v in activity.items() if k not in ("lockedAt", "lockedBy")
+    }
+
+
+def apply_plan(
+    session: httpx.Client, plan: UpdatePlan, server_activity: dict, group_id: str
 ) -> dict:
     """
-    Apply local changes to server.
+    Send exactly the payload in the plan, unless the activity has changed.
 
-    Args:
-        session: Authenticated HTTP client
-        local: Local event dict from YAML
-        server_activity: Current server activity (raw API format)
-        group_id: Group ID for the payload
-        new_photo_id: ID of a newly uploaded picture, if any
-
-    Returns:
-        API response from update
+    The API has no conditional updates, so the check happens as late as
+    possible: call this only after everything else, such as uploads, is done.
     """
-    activity_id = server_activity.get("_key")
-    if not activity_id:
-        raise ValueError("No activity ID found in server data")
-
-    plan = plan_update(local, server_activity, group_id, new_photo_id)
+    activity_id = server_activity["_key"]
+    latest = fetch_own_activity(session, activity_id, group_id)
+    newly_opened = is_open_on_website(latest) and not is_open_on_website(server_activity)
+    if newly_opened or _revision(latest) != _revision(server_activity):
+        raise ChangedMeanwhileError
     return update_activity(session, activity_id, plan.payload)
 
 
-def verify_update(
-    session: httpx.Client,
-    local: dict,
-    sent: dict,
-    activity_id: str,
-    group_id: str,
-    new_photo_id: str | None = None,
-) -> tuple[UpdatePlan, list[str]]:
-    """
-    Fetch the activity again after an update.
-
-    Returns the plan for a further update (its diffs should be empty) and the
-    fields that were sent but are now missing from the server.
-    """
-    after = fetch_activity_by_id(session, activity_id)
-    plan = plan_update(local, after, group_id, new_photo_id)
-    return plan, missing_after_update(sent, after)
+def check_result(session: httpx.Client, sent: dict, activity_id: str, group_id: str) -> list[str]:
+    """Fetch the activity again and list what differs from what was sent."""
+    return problems_after_sending(sent, fetch_own_activity(session, activity_id, group_id))

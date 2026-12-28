@@ -6,9 +6,10 @@ create, sync) replacing the old collection of ``lahella-*`` scripts.
 """
 
 import json
-import time
+from collections.abc import Callable
+from datetime import date
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import click
 import httpx
@@ -30,74 +31,25 @@ from .download_activities import (
     fetch_all_activities,
     list_activities,
     report_surprises,
-    SCHEMA_URL,
 )
+from .example import example_events
 from .field_mapping import LOCALES, normalize_text
 from .images import PendingImage, pending_image
-from .sync_activities import apply_update, verify_update
+from .sync_activities import (
+    ChangedMeanwhileError,
+    apply_plan,
+    check_result,
+    fetch_own_activity,
+    is_open_on_website,
+)
 from .update_payload import build_payload, plan_update
-from .validate import describe_schedule, validate_event
+from .validate import check_document, describe_schedule, validate_event
 from .yaml_file import dump_to_string, load_round_trip, save_round_trip, write_atomic
 
 AUTH_FILE = Path("auth.yaml")
 EVENTS_FILE = Path("events.yaml")
 
-# How long the website considers an activity to be in use after opening it.
-LOCK_MS = 10 * 60 * 1000
-
-EVENTS_TEMPLATE = f"""\
-# yaml-language-server: $schema={SCHEMA_URL}
-$schema: {SCHEMA_URL}
-"""
-EVENTS_TEMPLATE += """\
-
-# Reusable building blocks. Reference them from events with `<<: *anchor`.
-defaults:
-  location: &common_location
-    type: place
-    accessibility: [ac_unknow]
-    regions: [city/FI/Helsinki]
-    address:
-      city: Helsinki
-      state: Uusimaa
-      country: FI
-
-# The API calls are made based on this list. Uncomment and edit the example
-# below (or run `lahella download -o events.yaml` to fill it from the server).
-events: []
-#  - title:
-#      fi: Aamujooga
-#      en: Morning Yoga
-#    summary:
-#      fi: '<p dir="ltr">Rauhallista aamujoogaa kaikentasoisille.</p>'
-#      en: '<p dir="ltr">Gentle morning yoga for all levels.</p>'
-#    description:
-#      fi: '<p dir="ltr">Tunnin mittainen aamujooga.</p>'
-#      en: '<p dir="ltr">A one-hour morning yoga session.</p>'
-#    type: hobby
-#    required_locales: [fi, en]
-#    categories:
-#      themes: [ht_urheilu]
-#      formats: [hm_ryhmat]
-#      locales: [fi-FI, en]
-#    pricing:
-#      type: free
-#    location:
-#      <<: *common_location
-#      address:
-#        street: Esimerkkikatu 1
-#        postal_code: "00100"
-#    schedule:
-#      start_date: '2026-01-11'
-#      end_date: '2026-05-24'
-#      timezone: Europe/Helsinki
-#      # period: P1W          # every week (P2W = alternate weeks)
-#      # exclude: ['2026-02-15']  # skip a single session
-#      weekly:
-#        - weekday: 2         # Tuesday (1=Monday .. 7=Sunday)
-#          start_time: "18:00"
-#          end_time: "19:30"
-"""
+EXAMPLE_FILE = Path("example.yaml")
 
 
 # ---------------------------------------------------------------------------
@@ -208,13 +160,17 @@ def _load_events_config(file_: Path) -> tuple[YAML, dict, list[dict]]:
     """Round-trip load an events YAML file, returning (yaml, config, events)."""
     if not file_.exists():
         raise click.ClickException(
-            f"Events file not found: {file_}\nRun `lahella init` to create one."
+            f"Events file not found: {file_}\nCreate it with `lahella download -o {file_}`, "
+            f"or start from the {EXAMPLE_FILE} that `lahella init` writes."
         )
     try:
         yaml, config = load_round_trip(file_)
-    except YAMLError as e:
+    except (YAMLError, UnicodeDecodeError) as e:
         raise click.ClickException(f"{file_} is not valid YAML: {e}") from e
-    events = (config or {}).get("events") or []
+    problems = check_document(config)
+    if problems:
+        raise click.ClickException("\n".join(f"{file_}: {p}" for p in problems))
+    events = config["events"]
 
     seen: dict[str, str] = {}
     for event in events:
@@ -282,6 +238,45 @@ def _schedule_lines(event: dict) -> list[str]:
     return lines
 
 
+def _fetch(function: Callable, *args) -> Any:
+    """Call a function that gets something from the server, with a readable error."""
+    try:
+        return function(*args)
+    except (httpx.HTTPError, ValueError, TypeError) as e:
+        raise click.ClickException(f"Could not get the listings from the server: {e}") from e
+
+
+def _confirm_new_title(
+    session: httpx.Client, group_id: str, course: dict, events: list[dict]
+) -> None:
+    """Ask before creating something that seems to be on the server already."""
+    linked = {own_key(e) for e in events}
+    titles = {normalize_text(t) for t in _event_titles(course)}
+    for activity in _fetch(fetch_all_activities, session, group_id):
+        if str(activity["_key"]) in linked:
+            continue
+        found = titles & {normalize_text(t) for t in _event_titles(_titles_only(activity))}
+        if found:
+            click.echo(
+                f"The server already has '{found.pop()}' (_key {activity['_key']}), which is not "
+                "in this file. An earlier create may have been interrupted; to use that "
+                "activity, add its _key to the event.",
+                err=True,
+            )
+            click.confirm("Create another one?", abort=True)
+
+
+def _titles_only(activity: dict) -> dict:
+    translations = activity["traits"].get("translations") or {}
+    return {"title": {loc: (t or {}).get("name") for loc, t in translations.items()}}
+
+
+def _show_differences(problems: list[str]) -> None:
+    click.echo("The server did not keep everything as sent:", err=True)
+    for problem in problems:
+        click.echo(f"  {problem}", err=True)
+
+
 def _exit(ctx: click.Context, code: int) -> NoReturn:
     ctx.exit(code)
     raise AssertionError("unreachable")
@@ -299,7 +294,7 @@ def cli() -> None:
 
 @cli.command()
 def init() -> None:
-    """Scaffold a working directory: auth.yaml plus a starter events.yaml."""
+    """Scaffold a working directory: auth.yaml plus an example.yaml to start from."""
     if AUTH_FILE.exists():
         raise click.ClickException(
             f"{AUTH_FILE} already exists; refusing to overwrite it."
@@ -335,13 +330,17 @@ def init() -> None:
         write_atomic(gitignore, "\n".join([*lines, *missing]) + "\n")
         click.echo(f"Added {', '.join(missing)} to .gitignore")
 
-    if EVENTS_FILE.exists():
-        click.echo(f"{EVENTS_FILE} already exists; leaving it untouched.")
+    if EXAMPLE_FILE.exists():
+        click.echo(f"{EXAMPLE_FILE} already exists; leaving it untouched.")
     else:
-        EVENTS_FILE.write_text(EVENTS_TEMPLATE)
-        click.echo(f"Wrote starter {EVENTS_FILE}")
+        write_atomic(EXAMPLE_FILE, example_events(date.today()))
+        click.echo(f"Wrote {EXAMPLE_FILE}")
 
-    click.echo("\nNext: run `lahella login`, then edit events.yaml.")
+    click.echo(
+        "\nNext: run `lahella login`. If you already have listings, get them with\n"
+        f"`lahella download -o {EVENTS_FILE}`. Otherwise copy {EXAMPLE_FILE} to {EVENTS_FILE}\n"
+        "and edit it."
+    )
 
 
 @cli.command()
@@ -380,7 +379,7 @@ def list_cmd() -> None:
     auth_cfg = load_auth_config()
     session = get_authenticated_session(auto_refresh=True)
     click.echo(f"Fetching activities for group {auth_cfg['group_id']}...", err=True)
-    activities = fetch_all_activities(session, auth_cfg["group_id"])
+    activities = _fetch(fetch_all_activities, session, auth_cfg["group_id"])
     list_activities(activities)
 
 
@@ -419,10 +418,10 @@ def download(output: Path | None, fmt: str, templates: Path, force: bool, id_: s
 
     if id_:
         click.echo(f"Fetching activity {id_}...", err=True)
-        activities = [fetch_activity_by_id(session, id_)]
+        activities = [_fetch(fetch_activity_by_id, session, id_)]
     else:
         click.echo(f"Fetching activities for group {auth_cfg['group_id']}...", err=True)
-        activities = fetch_all_activities(session, auth_cfg["group_id"])
+        activities = _fetch(fetch_all_activities, session, auth_cfg["group_id"])
 
     click.echo(f"Downloaded {len(activities)} activities.", err=True)
     report_surprises(activities)
@@ -448,16 +447,18 @@ def download(output: Path | None, fmt: str, templates: Path, force: bool, id_: s
     show_default=True,
     help="Local events YAML file.",
 )
+@click.option("--strict", is_flag=True, help="Treat warnings as errors.")
 @click.pass_context
-def validate(ctx: click.Context, selector: str | None, file_: Path) -> None:
+def validate(ctx: click.Context, selector: str | None, file_: Path, strict: bool) -> None:
     """Check local events for mistakes, without contacting the server.
 
     Prints when each event takes place, so that wrong dates stand out. Exits
-    with status 1 if there are errors.
+    with status 1 if there are errors, or with --strict also if there are
+    warnings.
     """
     _yaml, _config, events = _load_events_config(file_)
     selected = [resolve_event(events, selector)] if selector else events
-    n_errors = 0
+    n_errors = n_warnings = 0
     for event in selected:
         title = _display_title(event)
         report = validate_event(event)
@@ -467,6 +468,7 @@ def validate(ctx: click.Context, selector: str | None, file_: Path) -> None:
         except ValueError as e:
             errors.append(str(e))
         n_errors += len(errors)
+        n_warnings += len(report.warnings)
         click.echo(title)
         if not report.errors:
             for line in _schedule_lines(event):
@@ -474,8 +476,13 @@ def validate(ctx: click.Context, selector: str | None, file_: Path) -> None:
         for label, messages in (("error", errors), ("warning", report.warnings)):
             for message in messages:
                 click.echo(f"  {label}: {message}")
-    click.echo(f"{len(selected)} event(s), {n_errors} error(s)")
-    _exit(ctx, 1 if n_errors else 0)
+    if not selected:
+        click.echo(f"There are no events in {file_} yet.")
+    else:
+        click.echo(
+            f"{len(selected)} event(s), {n_errors} error(s), {n_warnings} warning(s)"
+        )
+    _exit(ctx, 1 if n_errors or (strict and n_warnings) else 0)
 
 
 @cli.command()
@@ -519,6 +526,7 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
     auth_cfg = load_auth_config()
     session = get_authenticated_session(auto_refresh=True)
     session.headers.update({"Referer": f"{BASE_URL}/activities?_key=new&type=hobby"})
+    _confirm_new_title(session, auth_cfg["group_id"], course, events)
 
     photo_id = None
     if image:
@@ -527,7 +535,13 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
 
     click.echo(f"Creating activity: {title}...", err=True)
     payload = build_payload(course, auth_cfg["group_id"], photo_id)
-    result = create_activity(session, payload)
+    try:
+        result = create_activity(session, payload)
+    except httpx.TransportError as e:
+        raise click.ClickException(
+            f"The connection failed ({e}), so the activity may or may not have been "
+            "created. Run `lahella list` before you try again."
+        ) from e
 
     key = result.get("_key")
     if not key:
@@ -547,6 +561,18 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
             f"Add `_key: '{key}'` to '{title}' by hand; running create again would duplicate it."
         ) from e
     click.echo(f"Wrote _key back into {file_} so future syncs match this activity.")
+
+    try:
+        problems = check_result(session, payload, str(key), auth_cfg["group_id"])
+    except Exception as e:
+        raise click.ClickException(
+            f"The activity was created, but checking it failed ({e}). Look at it on the website."
+        ) from e
+    if problems:
+        _show_differences(problems)
+        raise click.ClickException(
+            "The activity was created, but not quite as sent. Look at it on the website."
+        )
 
 
 @cli.command()
@@ -610,7 +636,7 @@ def sync(
     n_diffs = 0
     n_applied = 0
     had_errors = False
-    fetched = []
+    unchanged: list[dict] = []
 
     for local in selected:
         title = _display_title(local)
@@ -621,8 +647,7 @@ def sync(
             continue
 
         try:
-            server_activity = fetch_activity_by_id(session, server_key)
-            fetched.append(server_activity)
+            server_activity = fetch_own_activity(session, server_key, group_id)
             report = validate_event(local)
             # Do not complain about oddities that are already on the server.
             known = validate_event(convert_activity_to_yaml_schema(server_activity))
@@ -641,57 +666,70 @@ def sync(
             had_errors = True
             continue
 
-        if not plan.diffs:
+        if not plan.diffs and not plan.losses:
             click.echo(f"{title}: no changes")
+            unchanged.append(server_activity)
             continue
 
         n_diffs += 1
         click.echo(f"\n{title}: {len(plan.diffs)} change(s) (local → server)")
         click.echo(format_diffs(plan.diffs))
+        report_surprises([server_activity])
         _show_problems(title, [], plan.warnings)
-        if time.time() * 1000 - (server_activity.get("lockedAt") or 0) < LOCK_MS:
+        for loss in plan.losses:
+            click.echo(f"{title}: this also removes or changes something hidden: {loss}", err=True)
+        is_open = is_open_on_website(server_activity)
+        if is_open:
             click.echo(
-                "  warning: this seems to be open on the website, which saves by itself and "
-                "can overwrite your changes. Close it there first.",
+                f"{title}: warning: this seems to be open on the website, which saves by "
+                "itself and can overwrite your changes. Close it there first.",
                 err=True,
             )
 
-        if apply_ and (yes or click.confirm(f"Apply changes to '{title}'?")):
-            try:
-                latest = fetch_activity_by_id(session, server_key)
-                if latest.get("_rev") != server_activity.get("_rev"):
-                    click.echo(
-                        "It was changed on the website in the meantime; run sync again.",
-                        err=True,
-                    )
-                    had_errors = True
-                    continue
-                photo_id = None
-                if image:
-                    photo_id = upload_image_for_course(session, auth_cfg, image.path)
-                    _remember_image(local, image, photo_id)
-                    save_round_trip(yaml, config, file_)
-                apply_update(session, local, server_activity, group_id, photo_id)
-                sent = plan_update(local, server_activity, group_id, photo_id).payload
-                left, lost = verify_update(session, local, sent, server_key, group_id, photo_id)
-            except Exception as e:  # report and continue
-                click.echo(f"Error applying update: {e}", err=True)
-                had_errors = True
-                continue
-            if left.diffs or lost:
-                had_errors = True
-                click.echo("Sent, but the server did not keep everything:", err=True)
-                if left.diffs:
-                    click.echo(format_diffs(left.diffs), err=True)
-                for name in lost:
-                    click.echo(f"  missing on the server now: {name}", err=True)
-            else:
-                n_applied += 1
-                click.echo("Applied and checked.")
-        elif apply_:
+        if not apply_:
+            continue
+        if yes and (plan.losses or is_open):
+            click.echo(f"{title}: not applied; run without --yes to decide.", err=True)
+            had_errors = True
+            continue
+        if not yes and not click.confirm(f"Apply changes to '{title}'?"):
             click.echo("Skipped.")
+            continue
 
-    report_surprises(fetched)
+        try:
+            if image:
+                photo_id = upload_image_for_course(session, auth_cfg, image.path)
+                plan.payload["traits"]["photo"] = photo_id
+                _remember_image(local, image, photo_id)
+                save_round_trip(yaml, config, file_)
+            apply_plan(session, plan, server_activity, group_id)
+        except ChangedMeanwhileError:
+            click.echo(
+                f"{title}: not applied; it was edited or opened on the website in the meantime. "
+                "Run sync again.",
+                err=True,
+            )
+            had_errors = True
+            continue
+        except Exception as e:  # report and continue
+            click.echo(f"{title}: error applying the update: {e}", err=True)
+            had_errors = True
+            continue
+
+        try:
+            problems = check_result(session, plan.payload, server_key, group_id)
+        except Exception as e:  # report and continue
+            click.echo(f"{title}: sent, but checking the result failed: {e}", err=True)
+            had_errors = True
+            continue
+        if problems:
+            _show_differences(problems)
+            had_errors = True
+        else:
+            n_applied += 1
+            click.echo("Applied and checked.")
+
+    report_surprises(unchanged)
     if not selector:
         _report_unmatched(session, group_id, events)
 

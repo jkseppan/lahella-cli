@@ -10,8 +10,9 @@ express (or this version has never heard of) is therefore left alone.
 
 import copy
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from .activity_diff import FieldDiff, diff_activities
 from .field_mapping import Transformer, get_nested, html_texts_equal
@@ -44,6 +45,8 @@ class UpdatePlan:
     payload: dict
     diffs: list[FieldDiff]
     warnings: list[str] = field(default_factory=list)
+    # Content that the YAML does not show and that this update would remove.
+    losses: list[str] = field(default_factory=list)
 
 
 def plan_update(
@@ -59,7 +62,16 @@ def plan_update(
     YAML -> API conversion; only the difference between the two is applied to
     the server's own object. The reported diffs compare the server's activity
     with the resulting payload, so they describe exactly what will be sent.
+    Changes that cannot be described that way are reported as losses.
+
+    Raises ValueError if the update is not possible or not trustworthy.
     """
+    owner = server_activity.get("group")
+    if owner is not None and str(owner) != str(group_id):
+        raise ValueError(
+            f"the activity belongs to group {owner}, but auth.yaml is for group {group_id}"
+        )
+
     transformer = Transformer()
     server_yaml = transformer.api_to_yaml(server_activity)
     schedules = [
@@ -92,7 +104,10 @@ def plan_update(
     payload["traits"] = _patch(payload.get("traits") or {}, base["traits"], want["traits"])
     _drop_stale_place_ids(payload["traits"], base["traits"], want["traits"])
 
-    return UpdatePlan(payload, _diff_payload(payload, server_activity), warnings)
+    diffs = _diff_payload(payload, server_activity)
+    _check_edit_arrived(payload, want, schedules)
+    losses = _undisclosed_changes(server_activity, payload, bool(diffs))
+    return UpdatePlan(payload, diffs, warnings, losses)
 
 
 def build_update_payload(
@@ -185,8 +200,10 @@ def _settle_map_pins(want: dict, base: dict) -> list[str]:
     by_id = {c["id"]: c for c in base.get("channels", [])}
     for channel in want.get("channels", []):
         old = by_id.get(channel["id"])
-        if not old or "map" not in old or "map" not in channel:
+        if not old or "map" not in old:
             continue
+        if "map" not in channel:
+            channel["map"] = copy.deepcopy(old["map"])  # coordinates not given
         if not get_nested(channel, "translations.fi.address.street"):
             continue  # no street: the pin is placed by hand
         pin_moved = old["map"]["center"] != channel["map"]["center"]
@@ -237,9 +254,29 @@ def _is_list_of_dicts(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(x, dict) for x in value)
 
 
-def _by_id(items: list[dict]) -> dict[Any, dict]:
-    """Index list items by id where they have one, otherwise by position."""
-    return {item.get("id") or i: item for i, item in enumerate(items)}
+def _pair(old: list[dict], new: list[dict]) -> dict[int, int]:
+    """
+    Find out which items of two lists are the same thing; returns positions.
+
+    Channels and contacts have ids. Calendar events and weekly times usually
+    have none: identical items belong together, then those on the same weekday,
+    and the rest in order.
+    """
+    if all(x.get("id") for x in (*old, *new)):
+        positions = {x["id"]: j for j, x in enumerate(new)}
+        return {i: positions[x["id"]] for i, x in enumerate(old) if x["id"] in positions}
+
+    pairs: dict[int, int] = {}
+
+    def is_same_day(a: dict, b: dict) -> bool:
+        return a.get("weekday") is not None and a["weekday"] == b.get("weekday")
+
+    for matches in (lambda a, b: a == b, is_same_day, lambda _a, _b: True):
+        for i, a in enumerate(old):
+            for j, b in enumerate(new):
+                if i not in pairs and j not in pairs.values() and matches(a, b):
+                    pairs[i] = j
+    return pairs
 
 
 def _patch(server: Any, base: Any, want: Any) -> Any:
@@ -254,6 +291,9 @@ def _patch(server: Any, base: Any, want: Any) -> Any:
                 result.pop(key, None)
             elif key not in base:
                 result[key] = want[key]
+            elif key == "recurrence" and not want[key]:
+                # Now a one-off event: exceptions to the old recurrence go too.
+                result[key] = want[key]
             else:
                 patched = _patch(server.get(key), base[key], want[key])
                 if patched is not None or key in server:
@@ -261,14 +301,18 @@ def _patch(server: Any, base: Any, want: Any) -> Any:
         return result
 
     if all(_is_list_of_dicts(x) for x in (server, base, want)):
-        s, b, w = _by_id(server), _by_id(base), _by_id(want)
-        # Items the YAML never represented (not in b) are kept.
-        kept = [
-            _patch(item, b[key], w[key]) if key in w and key in b else w.get(key, item)
-            for key, item in s.items()
-            if key in w or key not in b
-        ]
-        return kept + [item for key, item in w.items() if key not in s]
+        # base was made from server, so the two correspond by position. Items
+        # beyond the end of base are ones that the YAML does not represent.
+        pairs = _pair(base, want)
+        result = []
+        used = set()
+        for i, item in enumerate(server):
+            if i >= len(base):
+                result.append(item)
+            elif i in pairs:
+                result.append(_patch(item, base[i], want[pairs[i]]))
+                used.add(pairs[i])
+        return result + [item for j, item in enumerate(want) if j not in used]
 
     return want
 
@@ -301,35 +345,184 @@ def _diff_payload(payload: dict, server_activity: dict) -> list[FieldDiff]:
     return diff_activities(view(payload), view(server_activity))
 
 
+def _check_edit_arrived(payload: dict, want: dict, opaque_schedules: list[dict]) -> None:
+    """
+    Make sure that the payload really says what the YAML says.
+
+    This cannot fail unless there is a mistake in this program, or the server
+    has started to structure its data in a way that it does not expect.
+    """
+    transformer = Transformer()
+    actual = transformer.yaml_to_api(
+        transformer.api_to_yaml(payload), validate=False, opaque_schedules=opaque_schedules
+    )
+    _number_ids(actual["traits"], payload["traits"])
+
+    def simplified(traits: dict) -> dict:
+        # Ids matter only for telling the channels apart.
+        channels = traits.get("channels", [])
+        sent = payload["traits"].get("channels")
+        if not sent or not all(c.get("id") for c in sent):
+            channels = [{k: v for k, v in c.items() if k != "id"} for c in channels]
+        contacts = [{k: v for k, v in c.items() if k != "id"} for c in traits.get("contacts", [])]
+        return {**traits, "channels": channels, "contacts": contacts}
+
+    left = list(raw_changes(simplified(want["traits"]), simplified(actual["traits"])))
+    if left:
+        paths = dict.fromkeys(change.path for change in left)
+        raise ValueError(
+            "cannot apply the change correctly, so nothing will be sent. "
+            f"Please report this as a bug in lahella-cli: {', '.join(paths)}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Comparing whole activities, including what the YAML does not show
+# ---------------------------------------------------------------------------
+
+
+class Change(NamedTuple):
+    """One differing value; ``whole_item`` if its list item was added or removed."""
+
+    path: str
+    old: Any
+    new: Any
+    whole_item: bool
+
+
+def _is_blank(value: Any) -> bool:
+    return value is None or value is False or value in ("", [], {})
+
+
+def raw_changes(old: Any, new: Any, path: str = "", whole_item: bool = False) -> Iterator[Change]:
+    """Find all differences between two activities, down to single values."""
+    if (_is_blank(old) and _is_blank(new)) or _same(old, new):
+        return
+    dicts = [isinstance(x, dict) for x in (old, new)]
+    lists = [_is_list_of_dicts(x) and bool(x) for x in (old, new)]
+    if any(dicts) and all(d or _is_blank(x) for d, x in zip(dicts, (old, new), strict=True)):
+        for key in sorted({*(old or {}), *(new or {})}):
+            below = f"{path}.{key}" if path else key
+            yield from raw_changes((old or {}).get(key), (new or {}).get(key), below, whole_item)
+    elif any(lists) and all(x or _is_blank(v) for x, v in zip(lists, (old, new), strict=True)):
+        old, new = old or [], new or []
+        pairs = _pair(old, new)
+        for i, item in enumerate(old):
+            other = new[pairs[i]] if i in pairs else None
+            yield from raw_changes(item, other, f"{path}[{i + 1}]", whole_item or i not in pairs)
+        for j, item in enumerate(new):
+            if j not in pairs.values():
+                yield from raw_changes(None, item, f"{path}[{j + 1}]", True)
+    else:
+        yield Change(path, old, new, whole_item)
+
+
+def _undisclosed_changes(server: dict, payload: dict, has_diffs: bool) -> list[str]:
+    """Describe the changes in a payload that the diff in YAML terms does not show."""
+    result = []
+    current = {k: v for k, v in server.items() if k not in SERVER_ONLY_KEYS}
+    for change in raw_changes(current, payload):
+        path = change.path.removeprefix("traits.")
+        if "externalPlaceIds" in path or path.startswith("group"):
+            continue  # belongs to the address, which is shown
+        place = re.match(r"channels\[\d+\]", path)
+        where = f"{place[0]}: " if place else ""
+        if re.search(r"\.events\[(?!1\])\d+\]", path):
+            message = f"{where}an additional schedule"
+        elif re.search(r"\.(replacedExcludeDates|includedDates)\b", path):
+            message = f"{where}sessions with an exceptional time"
+        elif has_diffs and (_is_shown(path) or path.endswith(".recurrence.weekdays")):
+            continue  # weekdays: an older, redundant way to say the same
+        else:
+            message = path
+        if message not in result:
+            result.append(message)
+    return result
+
+
+# Maintained by the server, so they may change in any update.
+_SERVER_MANAGED = {
+    *("_id", "_key", "_rev", "links", "files", "tags", "user"),
+    *("created", "createdBy", "updated", "updatedBy", "lockedAt", "lockedBy"),
+}
+
+
+def problems_after_sending(sent: dict, after: dict) -> list[str]:
+    """
+    Compare what was sent with what the server has afterwards.
+
+    Values that the server fills in (such as ids) are fine; anything that is
+    missing or different, and any additional place or schedule, is not.
+    """
+    result = []
+    for change in raw_changes(
+        {k: v for k, v in sent.items() if k not in _SERVER_MANAGED},
+        {k: v for k, v in after.items() if k not in _SERVER_MANAGED},
+    ):
+        path = change.path.removeprefix("traits.")
+        if change.whole_item:
+            item = path[: path.rindex("]") + 1]
+            message = f"{'missing' if _is_blank(change.new) else 'unexpected'}: {item}"
+        elif _is_blank(change.old):
+            continue
+        elif _is_blank(change.new):
+            message = f"missing: {path}"
+        else:
+            message = f"{path}: sent {change.old!r}, now {change.new!r}"
+        if message not in result:
+            result.append(message)
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Fields this version does not know
 # ---------------------------------------------------------------------------
 
-# Paths seen in the API that the YAML does not represent. They survive updates;
-# they are listed so that anything *not* listed stands out as new.
-_UNMAPPED_TOP = {
+_KNOWN_TOP = {
     *("kind", "_key", "_id", "_rev", "group", "traits", "links", "files", "tags", "user"),
     *("created", "updated", "deleted", "createdBy", "updatedBy", "status"),
     *("approvedAt", "approvedBy", "lockedAt", "lockedBy"),
 }
-_UNMAPPED_TRAITS = [
-    re.compile(p)
-    for p in (
-        r"anonymity|currency|price|municipality|state|keywords|attachments",
-        r"visibility(\..*)?",
-        r"registration(Required|Url|Deadline)",
-        r"translations\.\w+\.(registration|keywords)",
-        r"contacts\[\]\.(id|translations\.\w+\.description)",
-        r"channels\[\]\.(id|email|region|externalPlaceIds(\..*)?|map\.center\.type)",
-        r"channels\[\]\.registration(Deadline|AppliesToAllChannels)",
-        r"channels\[\]\.translations\.\w+\.(name|description)",
-        r"channels\[\]\.translations\.\w+\.address\.\w+",
-        r"channels\[\]\.events\[\]\.(id|start|end|type|timeZone)",
-        r"channels\[\]\.events\[\]\.recurrence\.(period|gap|end|exclude|weekdays|count)",
-        r"channels\[\]\.events\[\]\.recurrence\."
-        r"(daySpecificTimes|replacedExcludeDates|includedDates)\[\]\.(weekday|date|startTime|endTime)",
-    )
-]
+
+# Besides the simple fields in Transformer.mappings, these are represented in
+# the YAML one way or another.
+_SHOWN = re.compile(
+    r"demographic|region"
+    r"|contacts\[\](\.(id|type|value|translations\.\w+\.description))?"
+    r"|channels\[\]\.(id|type|accessibility|www|phone|map\.center\.type)"
+    r"|channels\[\]\.map\.(zoom|center\.coordinates)"
+    r"|channels\[\]\.registration(Required|Url|Email|Phone)"
+    r"|channels\[\]\.translations\.\w+\.(summary|registration|address\.\w+)"
+    r"|channels\[\]\.events\[\]\.(id|start|end|type|timeZone)"
+    r"|channels\[\]\.events\[\]\.recurrence\.(period|gap|end|exclude)"
+    r"|channels\[\]\.events\[\]\.recurrence\.daySpecificTimes\[\]\.(weekday|startTime|endTime)"
+)
+
+# Seen in the API but not represented in the YAML. They survive updates; they
+# are listed so that anything *not* listed stands out as new.
+_HIDDEN = re.compile(
+    r"anonymity|currency|price|municipality|state|keywords|attachments"
+    r"|visibility(\..*)?"
+    r"|registration(Required|Url|Deadline)"
+    r"|translations\.\w+\.(registration|keywords)"
+    r"|channels\[\]\.(email|region|externalPlaceIds(\..*)?)"
+    r"|channels\[\]\.registration(Deadline|AppliesToAllChannels)"
+    r"|channels\[\]\.translations\.\w+\.(name|description)"
+    r"|channels\[\]\.events\[\]\.recurrence\.(weekdays|count)"
+    r"|channels\[\]\.events\[\]\.recurrence\."
+    r"(replacedExcludeDates|includedDates)\[\]\.(weekday|date|startTime|endTime)"
+)
+
+_MAPPED = {
+    re.sub(r"\[\d+\]", "[]", spec.api_path).removeprefix("traits.")
+    for spec in Transformer().mappings
+}
+
+
+def _is_shown(path: str) -> bool:
+    """Whether the YAML represents a path below traits, such as channels[2].type."""
+    path = re.sub(r"\[\d+\]", "[]", path)
+    return path in _MAPPED or bool(_SHOWN.fullmatch(path))
 
 
 def _paths(value: Any, prefix: str = "") -> set[str]:
@@ -347,13 +540,9 @@ def unknown_fields(activity: dict) -> set[str]:
 
     A non-empty result usually means Lähellä.fi has extended its data model.
     """
-    mapped = {
-        re.sub(r"\[\d+\]", "[]", spec.api_path).removeprefix("traits.")
-        for spec in Transformer().mappings
-    } | {"demographic", "contacts[].type", "contacts[].value"}
-    unknown = _paths({k: v for k, v in activity.items() if k not in _UNMAPPED_TOP})
+    unknown = _paths({k: v for k, v in activity.items() if k not in _KNOWN_TOP})
     for path in _paths(activity.get("traits") or {}):
-        if path not in mapped and not any(p.fullmatch(path) for p in _UNMAPPED_TRAITS):
+        if not _is_shown(path) and not _HIDDEN.fullmatch(path):
             unknown.add(f"traits.{path}")
     return unknown
 
@@ -379,8 +568,3 @@ def hidden_content(activity: dict) -> list[str]:
     if kinds:
         notes.append("a schedule type that can only be edited on the website")
     return notes
-
-
-def missing_after_update(sent: dict, after: dict) -> list[str]:
-    """Kinds of fields that were sent in an update but that the server dropped."""
-    return sorted(_paths(sent.get("traits") or {}) - _paths(after.get("traits") or {}))

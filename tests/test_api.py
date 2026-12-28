@@ -617,16 +617,18 @@ class TestUpdateActivity:
             update_activity(client, activity_id, payload)
 
 
-class TestApplyUpdate:
-    """Tests for apply_update() - syncing local changes to server."""
+class TestApplyPlan:
+    """Tests for apply_plan() - syncing local changes to server."""
 
-    def test_apply_update_success(self, httpx_mock: HTTPXMock):
+    def test_apply_plan_success(self, httpx_mock: HTTPXMock):
         """Test successful application of local changes to server."""
-        from lahella_cli.sync_activities import apply_update
+        from lahella_cli.sync_activities import apply_plan
+        from lahella_cli.update_payload import plan_update
 
         activity_id = "128867852579"
         server_activity = {
             "_key": activity_id,
+            "group": "group123",
             "traits": {
                 "translations": {"fi": {"name": "Old Title"}},
                 "channels": [{"id": "channel-uuid"}],
@@ -643,27 +645,31 @@ class TestApplyUpdate:
             },
         }
 
+        httpx_mock.add_response(method="GET", json=server_activity)
         httpx_mock.add_response(
             url=f"https://hallinta.lahella.fi/v1/activities/{activity_id}",
             method="PUT",
             json={"_key": activity_id, "status": "draft"},
         )
 
+        plan = plan_update(local, server_activity, "group123")
         with httpx.Client() as client:
-            result = apply_update(client, local, server_activity, "group123")
+            result = apply_plan(client, plan, server_activity, "group123")
 
         assert result["_key"] == activity_id
 
-        request = httpx_mock.get_request()
+        request = httpx_mock.get_requests()[-1]
         assert request.method == "PUT"
 
-    def test_apply_update_preserves_channel_id(self, httpx_mock: HTTPXMock):
+    def test_apply_plan_preserves_channel_id(self, httpx_mock: HTTPXMock):
         """Test that channel UUIDs are preserved when applying update."""
-        from lahella_cli.sync_activities import apply_update
+        from lahella_cli.sync_activities import apply_plan
+        from lahella_cli.update_payload import plan_update
 
         activity_id = "128867852579"
         server_activity = {
             "_key": activity_id,
+            "group": "group123",
             "traits": {
                 "translations": {"fi": {"name": "Test"}},
                 "channels": [{"id": "original-channel-uuid"}],
@@ -680,16 +686,18 @@ class TestApplyUpdate:
             },
         }
 
+        httpx_mock.add_response(method="GET", json=server_activity)
         httpx_mock.add_response(
             url=f"https://hallinta.lahella.fi/v1/activities/{activity_id}",
             method="PUT",
             json={"_key": activity_id},
         )
 
+        plan = plan_update(local, server_activity, "group123")
         with httpx.Client() as client:
-            apply_update(client, local, server_activity, "group123")
+            apply_plan(client, plan, server_activity, "group123")
 
-        request = httpx_mock.get_request()
+        request = httpx_mock.get_requests()[-1]
         body = json.loads(request.content)
         assert body["traits"]["channels"][0]["id"] == "original-channel-uuid"
 

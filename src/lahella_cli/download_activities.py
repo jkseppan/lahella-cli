@@ -354,26 +354,46 @@ def fetch_activities(session, group_id: str, limit: int = 100, skip: int = 0) ->
 
     response = session.get(url, params=params)
     response.raise_for_status()
-    return response.json()
+    return _json_object(response)
+
+
+def _json_object(response) -> dict:
+    """The response body, or ValueError if it is not what the API should return."""
+    result = response.json()
+    if not isinstance(result, dict):
+        raise TypeError("unexpected answer from the server: not a JSON object")
+    if result.get("status") in ("Failure", "Timeout"):
+        raise ValueError(f"the server reports: {result.get('message') or result['status']}")
+    return result
 
 
 def fetch_all_activities(session, group_id: str) -> list:
-    """Fetch all activities with automatic pagination."""
-    all_items = []
-    skip = 0
+    """
+    Fetch all activities with automatic pagination.
+
+    Raises ValueError if the answer does not make sense, so that a problem on
+    the server cannot pass for an organisation without activities.
+    """
+    all_items: list[dict] = []
     limit = 100
 
     while True:
-        result = fetch_activities(session, group_id, limit=limit, skip=skip)
-        items = result.get("items", [])
+        result = fetch_activities(session, group_id, limit=limit, skip=len(all_items))
+        items = result.get("items")
+        if not isinstance(items, list) or not all(
+            isinstance(x, dict) and x.get("_key") for x in items
+        ):
+            raise ValueError("unexpected answer from the server: no list of activities")
         all_items.extend(items)
 
         if not result.get("hasMore", False):
             break
-
-        skip += limit
+        if not items:
+            raise ValueError("unexpected answer from the server: the list ends too early")
         print(f"Fetched {len(all_items)} activities...", file=sys.stderr)
 
+    if len({x["_key"] for x in all_items}) != len(all_items):
+        raise ValueError("the server listed the same activity twice; try again")
     return all_items
 
 
@@ -384,7 +404,12 @@ def fetch_activity_by_id(session, activity_id: str) -> dict:
 
     response = session.get(url, params=params)
     response.raise_for_status()
-    return response.json()
+    activity = _json_object(response)
+    if str(activity.get("_key")) != str(activity_id) or not isinstance(
+        activity.get("traits"), dict
+    ):
+        raise ValueError(f"unexpected answer from the server: not activity {activity_id}")
+    return activity
 
 
 def convert_activity_to_yaml_schema(activity: dict) -> dict:
@@ -505,7 +530,8 @@ def report_surprises(activities: list) -> None:
         if notes:
             print(
                 f"Note: {activity.get('_key')} has {'; '.join(notes)}. "
-                "Not in the YAML, but kept when you sync.",
+                "Not in the YAML. Kept when you sync, unless you remove the place "
+                "or change the type of schedule.",
                 file=sys.stderr,
             )
     if unknown:

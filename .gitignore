@@ -16,3 +16,19 @@ auth.yaml
 # OS
 .DS_Store
 auth.yaml.lock
+
+# Recorded traffic contains session cookies
+*.har
+*.har.gz
+*.har.zip
+
+# Backups and leftovers
+auth.yaml.*
+!auth.yaml.example
+auth.toml.*
+backup*
+*.bak
+*~
+\#*\#
+.coverage
+htmlcov/

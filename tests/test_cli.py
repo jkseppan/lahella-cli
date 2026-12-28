@@ -46,6 +46,7 @@ events:
       accessibility: [ac_unknow]
       regions: [city/FI/Helsinki]
       address:
+        coordinates: [24.9, 60.2]
         street: Testikatu 1
         postal_code: "00100"
         city: Helsinki
@@ -175,7 +176,7 @@ def test_create_dry_run_offline(tmp_path, monkeypatch):
     result = runner.invoke(cli, ["create", "1", "--dry-run"])
 
     assert result.exit_code == 0, result.output
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert payload["traits"]["translations"]["fi"]["name"] == "Testikurssi"
     # Placeholder group id since there is no auth.yaml.
     assert payload["group"] == "DRY_RUN_GROUP_ID"

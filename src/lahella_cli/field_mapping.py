@@ -709,14 +709,12 @@ class SpecialCases:
             "registrationEmail": registration.get("email", ""),
             "registrationPhone": registration.get("phone", ""),
         }
-        if kind == "place" or address:
+        if address.get("coordinates"):
             channel["map"] = {
-                "center": {
-                    "type": "Point",
-                    "coordinates": list(address.get("coordinates", [24.9384, 60.1699])),
-                },
+                "center": {"type": "Point", "coordinates": list(address["coordinates"])},
                 "zoom": address.get("zoom", 16),
             }
+        if kind == "place" or address:
             channel["accessibility"] = list(location.get("accessibility", ["ac_unknow"]))
         for key in ("www", "phone"):
             if location.get(key):

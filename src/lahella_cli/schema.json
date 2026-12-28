@@ -148,7 +148,10 @@
         },
         "timezone": {
           "type": "string",
-          "default": "Europe/Helsinki"
+          "enum": [
+            "Europe/Helsinki"
+          ],
+          "description": "All times are Finnish time."
         },
         "period": {
           "$ref": "#/$defs/recurrencePeriod",
@@ -990,5 +993,6 @@
       ],
       "description": "Format code. Prefix must match the activity type: hm_ (hobby), tm_ (support), vm_ (voluntary)."
     }
-  }
+  },
+  "additionalProperties": false
 }

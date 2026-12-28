@@ -311,21 +311,138 @@ def test_update_the_server_ignores_is_reported(server, events):
     result = run("sync", "Uusi nimi", "--apply", "--yes", ok=False)
     assert result.exit_code == 2
     assert "did not keep everything" in result.output
+    assert "sent 'Uusi nimi', now 'Alkeiskurssi'" in result.output
 
 
-def test_website_edit_during_review_stops_the_update(server, events):
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"_rev": "rev-changed"},
+        {"_rev": None, "status": "draft"},
+        {"lockedAt": time.time() * 1000},
+    ],
+)
+def test_website_edit_during_review_stops_the_update(server, events, change):
     replace(events, "Alkeiskurssi\n", "Uusi nimi\n")
-    server.after_get = lambda s: s.db["1"].update(_rev="rev-changed")
+    server.after_get = lambda s: s.db["1"].update(**change)
     result = run("sync", "Uusi nimi", "--apply", "--yes", ok=False)
     assert result.exit_code == 2
     assert "in the meantime" in result.output
     assert not server.writes()
 
 
-def test_open_in_the_website_is_mentioned(server, events):
+def test_open_on_the_website_needs_a_decision(server, events):
     server.db["1"]["lockedAt"] = time.time() * 1000
     replace(events, "Alkeiskurssi\n", "Uusi nimi\n")
-    assert "open on the website" in run("sync", "Uusi nimi", ok=False).output
+    result = run("sync", "Uusi nimi", "--apply", "--yes", ok=False)
+    assert result.exit_code == 2
+    assert "open on the website" in result.output
+    assert not server.writes()
+    result = CliRunner().invoke(cli, ["sync", "Uusi nimi", "--apply"], input="y\n")
+    assert "Applied and checked." in result.output
+
+
+def test_other_organisation_is_refused(server, events):
+    server.db["1"]["group"] = "G2"
+    result = run("sync", "1", "--apply", "--yes", ok=False)
+    assert result.exit_code == 2
+    assert "belongs to group G2" in result.output
+
+
+def edit(path, change):
+    """Apply a function to the first event in the file."""
+    yaml = YAML()
+    config = yaml.load(path)
+    change(config["events"][0])
+    yaml.dump(config, path)
+
+
+def test_event_ids_do_not_duplicate_the_schedule(server, events):
+    server.db["1"]["traits"]["channels"][0]["events"] = [{**weekly_event(), "id": "e1"}]
+    edit(events, lambda e: e["schedule"].update(exclude=["2027-01-19"]))
+    result = run("sync", "1", "--apply", "--yes")
+    assert "schedule.exclude" in result.output
+    [event] = server.db["1"]["traits"]["channels"][0]["events"]
+    assert event["id"] == "e1"
+    assert event["recurrence"]["exclude"]
+
+
+def test_hidden_content_is_removed_only_by_hand(server, events):
+    recurrence = server.db["1"]["traits"]["channels"][0]["events"][0]["recurrence"]
+    recurrence["includedDates"] = [
+        {"weekday": 3, "date": "2027-01-20", "startTime": "10:00", "endTime": "11:00"}
+    ]
+
+    def make_one_off(event):
+        event["schedule"].clear()
+        event["schedule"].update(date="2027-02-01", start_time="18:00", end_time="19:00")
+
+    edit(events, make_one_off)
+    result = run("sync", "1", "--apply", "--yes", ok=False)
+    assert result.exit_code == 2
+    assert "sessions with an exceptional time" in result.output
+    assert not server.writes()
+    result = CliRunner().invoke(cli, ["sync", "1", "--apply"], input="y\n")
+    assert "Applied and checked." in result.output
+    assert server.db["1"]["traits"]["channels"][0]["events"][0]["recurrence"] == {}
+
+
+def test_removing_a_place_with_a_hidden_schedule(server, events):
+    server.db["3"]["traits"]["channels"][0]["events"].append(weekly_event(weekday=6))
+    yaml = YAML()
+    config = yaml.load(events)
+    config["events"][2]["channels"].pop(0)
+    yaml.dump(config, events)
+    result = run("sync", "Kaksi paikkaa", "--apply", "--yes", ok=False)
+    assert "additional schedule" in result.output
+    assert not server.writes()
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda t: t["channels"][0]["events"].pop(),
+        lambda t: t["channels"][0]["events"].append(weekly_event(weekday=7)),
+        lambda t: t["channels"][0]["events"][0]["recurrence"].update(period="P2W"),
+        lambda t: t.pop("contacts"),
+        lambda t: t.update(attachments=[]),
+    ],
+)
+def test_anything_the_server_changes_is_reported(server, events, damage):
+    replace(events, "Alkeiskurssi\n", "Uusi nimi\n")
+    real_call = FakeServer.__call__
+
+    def call(request):
+        response = real_call(server, request)
+        if request.method == "PUT":
+            damage(server.db["1"]["traits"])
+        return response
+
+    server.after_get = None
+    FakeServer.__call__, saved = lambda _self, request: call(request), real_call
+    try:
+        result = run("sync", "Uusi nimi", "--apply", "--yes", ok=False)
+    finally:
+        FakeServer.__call__ = saved
+    assert result.exit_code == 2
+    assert "did not keep everything" in result.output
+
+
+def test_new_items_are_sent_and_checked_with_the_same_ids(server, events):
+    edit(events, lambda e: e["contacts"]["list"].append({"type": "phone", "value": "+358 9 1"}))
+    assert "Applied and checked." in run("sync", "1", "--apply", "--yes").output
+    assert len(server.db["1"]["traits"]["contacts"]) == 2
+
+
+@pytest.mark.parametrize("body", [{}, [], {"items": None}, {"items": [{}]},
+                                  {"items": [], "hasMore": True},
+                                  {"status": "Failure", "message": "Out of order"}])
+def test_strange_answers_do_not_pass_for_a_backup(server, tmp_path, monkeypatch, body):
+    monkeypatch.setattr(FakeServer, "__call__", lambda _s, _r: httpx.Response(200, json=body))
+    result = run("download", "--format", "json", "-o", "backup.json", ok=False)
+    assert result.exit_code != 0
+    assert "server" in result.output
+    assert not (tmp_path / "backup.json").exists()
 
 
 def test_failure_in_body_is_an_error(server, events, monkeypatch):
@@ -393,7 +510,12 @@ events:
   pricing: {type: free}
   image: {path: photo.jpg, alt: Kuva}
   location:
-    address: {street: Katu 1, postal_code: "02100", city: Espoo, state: Uusimaa}
+    address:
+      street: Katu 1
+      postal_code: "02100"
+      city: Espoo
+      state: Uusimaa
+      coordinates: [24.7, 60.2]
   schedule:
     start_date: "2027-01-12"
     end_date: "2027-05-04"
@@ -437,6 +559,26 @@ def test_changed_picture_is_uploaded_once(server, new_events, tmp_path):
     run("sync", "1", "--apply", "--yes")
     assert server.db["103"]["traits"]["photo"] != first
     assert "no changes" in run("sync", "1").output
+
+
+def test_create_asks_about_the_same_title(server, new_events):
+    server.db["7"] = activity("7", "Uusi kurssi", [])
+    assert "_key 7" in run("create", "1", ok=False).output
+    assert not server.writes()
+    result = CliRunner().invoke(cli, ["create", "1"], input="y\n")
+    assert result.exit_code == 0, result.output
+
+
+def test_lost_connection_during_create(server, new_events, monkeypatch):
+    real_call = FakeServer.__call__
+
+    def failing(self, request):
+        if request.method == "POST" and request.url.path == "/v1/activities":
+            raise httpx.ReadTimeout("timed out")
+        return real_call(self, request)
+
+    monkeypatch.setattr(FakeServer, "__call__", failing)
+    assert "may or may not" in run("create", "1", ok=False).output
 
 
 @pytest.mark.parametrize("path", ["auth.yaml", "missing.jpg", "fake.jpg"])
@@ -513,7 +655,10 @@ def test_init_protects_credentials(tmp_path, monkeypatch):
     CliRunner().invoke(cli, ["init"], input="a@example.com\n1\n\n")
     assert stat.S_IMODE((tmp_path / "auth.yaml").stat().st_mode) == 0o600
     assert (tmp_path / ".gitignore").read_text() == "*.log\nauth.yaml\nauth.yaml.lock\n"
-    assert run("validate").output == "0 event(s), 0 error(s)\n"
+    assert run("validate", "--strict", "--file", "example.yaml").output.endswith(
+        "1 event(s), 0 error(s), 0 warning(s)\n"
+    )
+    assert not (tmp_path / "events.yaml").exists()  # so that download can write it
 
 
 # --- validation -----------------------------------------------------------
@@ -534,7 +679,15 @@ def test_init_protects_credentials(tmp_path, monkeypatch):
         ('    end_date: "2027-05-04"\n', "", "needs either date"),
         ("2027-05-04", "2027-01-01", "before start_date"),
         ('"19:30"', '"17:30"', "not after start_time"),
-        (", city: Espoo", "", "missing city"),
+        ("      city: Espoo\n", "", "missing city"),
+        ("      coordinates: [24.7, 60.2]\n", "", "missing coordinates"),
+        ("[24.7, 60.2]", "[60.2, 24.7]", "longitude comes first"),
+        ("2027-05-04", "2027-02-31", "day 31 must be in range"),
+        ("{fi: Uusi kurssi}", "{fi: ' '}", "title.fi: empty"),
+        ("  location:", "  registration: {url: oops}\n  location:", "not a web address"),
+        ("  location:", "  registration: {email: a.example.com}\n  location:", "not an e-mail"),
+        ("  location:", "  registration: {phone: soita}\n  location:", "not a phone number"),
+        ("  schedule:\n", "  schedule:\n    timezone: UTC\n", "Europe/Helsinki"),
     ],
 )
 def test_common_mistakes_stop_create(server, new_events, old, new, message):
@@ -560,3 +713,48 @@ def test_sessions_follow_calendar_weeks():
         "weekly": [{"weekday": 3, "start_time": "18:00", "end_time": "19:30"}],
     }
     assert [str(d) for d in sessions(schedule)] == ["2026-01-21", "2026-02-04", "2026-02-18"]
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("", "the file is empty"),
+        ("- a\n", "expected `events:`"),
+        ("evnets: []\n", "did you mean 'events'"),
+        ("defaults: {}\n", "there is no `events:` list"),
+        ("events:\n", "should be a list"),
+        ("events: 5\n", "should be a list"),
+        ("events: {a: 1}\n", "should be a list"),
+        ("events: [5]\n", "events[1] should have fields"),
+        ("events: [\n", "not valid YAML"),
+    ],
+)
+def test_malformed_files_get_a_clean_error(server, tmp_path, text, message):
+    (tmp_path / "events.yaml").write_text(text)
+    for command in (("validate",), ("sync",), ("create", "1")):
+        result = run(*command, ok=False)
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert message in result.output
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "end_date", "message"),
+    [
+        ("19:00", "18:00", "2027-02-01", "before start_time on the same day"),
+        ("18:00", "18:00", "2027-02-01", "starts and ends at"),
+        ("18:00", "19:00", "2027-01-31", "end_date is before date"),
+        ("18:00", "17:00", "2027-02-02", None),
+    ],
+)
+def test_one_off_events_last_a_positive_time(start, end, end_date, message):
+    report = validate_event({"title": {"fi": "A"}, "schedule": {
+        "date": "2027-02-01", "start_time": start, "end_time": end, "end_date": end_date}})
+    found = [e for e in report.errors if e.startswith("schedule")]
+    assert found == [] if message is None else message in found[0]
+
+
+def test_strict_validation_fails_on_warnings(new_events):
+    replace(new_events, "    weekly:", '    exclude: ["2027-02-14"]\n    weekly:')
+    assert run("validate").exit_code == 0
+    assert run("validate", "--strict", ok=False).exit_code == 1
