@@ -19,8 +19,17 @@ jobs:
       - name: Set up Python
         run: uv python install 3.14
 
+      - name: Check that the tag matches the version
+        run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
+
+      - name: Run tests
+        run: uv run --locked pytest -q
+
       - name: Build package
         run: uv build
+
+      - name: Try the built package
+        run: scripts/smoke-test.sh dist/*.whl
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1

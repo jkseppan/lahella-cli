@@ -1,15 +1,17 @@
 [project]
 name = "lahella-cli"
-version = "0.1.2"
+version = "0.2.0.dev0"
 description = "CLI tool for managing Lähellä.fi activity listings via YAML"
 readme = "README.md"
 license = "MIT"
 authors = [
     {name = "Jouni Seppänen", email = "jks@iki.fi"}
 ]
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 classifiers = [
     "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
 ]
 
