@@ -16,6 +16,7 @@ from typing import Any, NamedTuple
 
 from .activity_diff import FieldDiff, diff_activities
 from .field_mapping import (
+    SpecialCases,
     Transformer,
     explicit_regions,
     get_nested,
@@ -333,8 +334,12 @@ def _patch(server: Any, base: Any, want: Any) -> Any:
                 result.pop(key, None)
             elif key not in base:
                 result[key] = want[key]
-            elif key == "recurrence" and not want[key]:
-                # Now a one-off event: exceptions to the old recurrence go too.
+            elif (
+                key == "recurrence"
+                and want[key] != base[key]
+                and "daySpecificTimes" not in want[key]
+            ):
+                # No longer weekly: exceptions to the old recurrence go too.
                 result[key] = want[key]
             else:
                 patched = _patch(server.get(key), base[key], want[key])
@@ -643,6 +648,16 @@ def unknown_fields(activity: dict) -> set[str]:
     return unknown
 
 
+def _is_expressible(channel: dict) -> bool:
+    """Whether the YAML can express the schedule of a channel."""
+    schedule = Transformer().api_to_yaml({"traits": {"channels": [channel]}}).get("schedule", {})
+    try:
+        SpecialCases.build_event(schedule)
+    except ValueError:
+        return False
+    return True
+
+
 def hidden_content(activity: dict) -> list[str]:
     """Visible content of an activity that the YAML leaves out (kept on update)."""
     notes = []
@@ -660,7 +675,6 @@ def hidden_content(activity: dict) -> list[str]:
         notes.append(f"{moved} session(s) with an exceptional time")
     if get_nested(activity, "traits.attachments", []):
         notes.append("attachments")
-    kinds = {ev.get("type") for ch in channels for ev in ch.get("events") or []} - {"1", "4"}
-    if kinds:
-        notes.append("a schedule type that can only be edited on the website")
+    if any(ch.get("events") and not _is_expressible(ch) for ch in channels):
+        notes.append("a schedule that can only be edited on the website")
     return notes

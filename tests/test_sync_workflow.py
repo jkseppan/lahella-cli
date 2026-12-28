@@ -14,7 +14,7 @@ from ruamel.yaml import YAML
 from lahella_cli import auth_helper
 from lahella_cli.cli import cli
 from lahella_cli.download_activities import convert_activity_to_yaml_schema
-from lahella_cli.field_mapping import date_to_timestamp
+from lahella_cli.field_mapping import SpecialCases, date_to_timestamp, datetime_to_timestamp
 from lahella_cli.update_payload import SERVER_ONLY_KEYS, plan_update, unknown_fields
 from lahella_cli.validate import sessions, validate_event
 
@@ -293,7 +293,7 @@ def test_adding_a_place(server, events):
 def test_unsupported_schedule_survives_other_edits(server):
     original = server.db["1"]
     original["traits"]["channels"][0]["events"] = [
-        {"type": "3", "start": 1, "end": 2, "recurrence": {"period": "P1D"}}
+        {"type": "2", "start": 1, "end": 2, "recurrence": {"period": "P1W"}}
     ]
     local = convert_activity_to_yaml_schema(original)
     local["title"]["fi"] = "Uusi"
@@ -464,7 +464,7 @@ def test_moving_the_pin_is_shown_and_sent(server, events):
 
 def test_old_errors_do_not_hide_new_ones(server, tmp_path):
     _first, second = server.db["3"]["traits"]["channels"]
-    second["events"] = [{"type": "3", "start": 1, "end": 2, "recurrence": {"period": "P1D"}}]
+    second["events"] = [{"type": "2", "start": 1, "end": 2, "recurrence": {"period": "P1W"}}]
     server.db["3"]["traits"]["contacts"][0].update(type="phone", value="12")
     server.db = {"3": server.db["3"]}
     path = tmp_path / "events.yaml"
@@ -517,8 +517,8 @@ def test_period_can_be_changed_from_any_form(old, new):
     assert convert_activity_to_yaml_schema(changed)["schedule"].get("period", "P1W") == new
 
 
-def test_daily_schedule_is_left_to_the_website():
-    event = {"type": "3", "start": 1, "end": 2, "recurrence": {"period": "P1D"}}
+def test_incomplete_opening_hours_are_left_to_the_website():
+    event = {"type": "2", "start": 1, "end": 2, "recurrence": {"period": "P1W"}}
     original = activity("1", "A", [channel("c", "Katu 1", event)])
     local = convert_activity_to_yaml_schema(original)
     local["schedule"] = {"date": "2027-02-01", "start_time": "18:00", "end_time": "19:00"}
@@ -530,6 +530,104 @@ def test_empty_and_missing_are_the_same(server, events):
     server.db["1"]["traits"].update(photoAlt="", region=[])
     edit(events, lambda e: (e.pop("image", None), e["location"].pop("regions")))
     assert "no changes" in run("sync", "1").output
+
+
+# --- continuous periods ("ajanjakso") ---------------------------------------
+
+
+def at(day, time):
+    return datetime_to_timestamp(day, time)
+
+
+def continuous_event(**fields):
+    """As the website writes it: the times are when somebody clicked."""
+    empty = {"count": None, "daySpecificTimes": [], "end": None, "exclude": [], "gap": None}
+    return {
+        "type": "3",
+        "start": at("2027-01-11", "14:31"),
+        "end": at("2027-05-31", "14:31"),
+        "timeZone": "Europe/Helsinki",
+        "recurrence": {**empty, "period": "P1D"},
+        **fields,
+    }
+
+
+@pytest.fixture
+def continuous(server, tmp_path):
+    server.db["1"]["traits"]["channels"][0]["events"] = [continuous_event()]
+    server.db = {"1": server.db["1"]}
+    result = run("download", "-o", "events.yaml")
+    assert "only be edited on the website" not in result.output
+    server.requests.clear()
+    return tmp_path / "events.yaml"
+
+
+def test_continuous_period_round_trip(server, continuous):
+    [event] = YAML().load(continuous)["events"]
+    assert event["schedule"] == {
+        "start_date": "2027-01-11", "end_date": "2027-05-31", "period": "P1D",
+        "timezone": "Europe/Helsinki",
+    }
+    assert "continuously, 2027-01-11 to 2027-05-31" in run("validate").output
+    assert "no changes" in run("sync").output
+
+
+def test_continuous_period_can_be_extended(server, continuous):
+    edit(continuous, lambda e: e["schedule"].update(end_date="2027-08-31"))
+    result = run("sync", "--apply", "--yes")
+    assert "schedule.end_date" in result.output
+    assert "1 change(s)" in result.output
+    [event] = server.db["1"]["traits"]["channels"][0]["events"]
+    assert event == continuous_event(end=at("2027-08-31", "23:59"))
+
+
+WEEKLY = {
+    "start_date": "2027-01-12", "end_date": "2027-05-04",
+    "weekly": [{"weekday": 2, "start_time": "18:00", "end_time": "19:30"}],
+}
+ONE_OFF = {"date": "2027-02-01", "start_time": "18:00", "end_time": "19:00"}
+CONTINUOUS = {"start_date": "2027-01-01", "end_date": "2027-05-31", "period": "P1D"}
+
+
+@pytest.mark.parametrize("new", [WEEKLY, ONE_OFF, CONTINUOUS])
+@pytest.mark.parametrize("old", [WEEKLY, ONE_OFF, CONTINUOUS])
+def test_schedule_type_can_be_changed(server, new_events, old, new):
+    edit(new_events, lambda e: e.update(schedule=old))
+    run("create", "1")
+    edit(new_events, lambda e: e.update(schedule=new))
+    result = run("sync", "1", "--apply", "--yes")
+    if old != new:
+        assert "Applied and checked." in result.output
+    [event] = server.db["103"]["traits"]["channels"][0]["events"]
+    assert event == SpecialCases.build_event(new)
+
+
+def test_becoming_continuous_removes_exceptional_sessions_only_by_hand(server, events):
+    [event, _] = server.db["1"]["traits"]["channels"][0]["events"]
+    server.db["1"]["traits"]["channels"][0]["events"] = [event]
+    event["recurrence"]["replacedExcludeDates"] = [
+        {"weekday": 3, "date": "2027-01-20", "startTime": "10:00", "endTime": "11:00"}
+    ]
+    edit(events, lambda e: e.update(schedule=CONTINUOUS))
+    result = run("sync", "1", "--apply", "--yes", ok=False)
+    assert "sessions with an exceptional time" in result.output
+    assert not server.writes()
+
+
+@pytest.mark.parametrize(
+    ("schedule", "message"),
+    [
+        ({**WEEKLY, "period": "P1D"}, "needs either"),
+        ({**CONTINUOUS, "exclude": ["2027-02-01"]}, "needs either"),
+        ({"start_date": "2027-01-01", "end_date": "2027-05-31"}, "needs either"),
+        ({"start_date": "2027-01-01", "period": "P1D"}, "needs either"),
+        ({**CONTINUOUS, "end_date": "2026-12-31"}, "end_date is before start_date"),
+        ({**CONTINUOUS, "end_date": "2027-02-30"}, "must be in range"),
+    ],
+)
+def test_mistakes_in_continuous_periods(new_events, schedule, message):
+    edit(new_events, lambda e: e.update(schedule=schedule))
+    assert message in run("validate", ok=False).output
 
 
 def test_regions_are_not_guessed_when_they_are_known(server, events):

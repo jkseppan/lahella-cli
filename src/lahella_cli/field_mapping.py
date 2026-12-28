@@ -61,8 +61,9 @@ class LocationDict(TypedDict, total=False):
 class ScheduleDict(TypedDict, total=False):
     """Schedule data for a channel.
 
-    Two forms: a weekly recurrence (start_date/end_date/weekly, server event
-    type "4") or a one-off event (date/start_time/end_time, server type "1").
+    Three forms: a weekly recurrence (start_date/end_date/weekly, server event
+    type "4"), a one-off event (date/start_time/end_time, server type "1") or a
+    continuous period (start_date/end_date/period: P1D, server type "3").
     """
 
     timezone: str
@@ -317,6 +318,24 @@ def one_off_schedule(event: dict) -> ScheduleDict:
     if end_date and end_date != date:
         result["end_date"] = end_date
     return result
+
+
+CONTINUOUS = "P1D"
+
+
+def continuous_schedule(event: dict) -> ScheduleDict:
+    """
+    Convert an API continuous period (type "3", "ajanjakso") to its YAML form.
+
+    The website shows and edits only the dates. The stored times are whatever
+    the clock said when somebody added the period.
+    """
+    return {
+        "start_date": timestamp_to_date(event.get("start")),
+        "end_date": timestamp_to_date(event.get("end")),
+        "period": CONTINUOUS,
+        "timezone": event.get("timeZone", "Europe/Helsinki"),
+    }
 
 
 def recurrence_to_period(recurrence: dict) -> str:
@@ -765,13 +784,26 @@ class SpecialCases:
                 "recurrence": {},
             }
 
+        if schedule.get("period") == CONTINUOUS:
+            if not schedule.get("start_date") or not schedule.get("end_date"):
+                raise ValueError("a continuous period needs start_date and end_date")
+            return {
+                "start": date_to_timestamp(schedule["start_date"]),
+                # Include the whole last day.
+                "end": datetime_to_timestamp(schedule["end_date"], "23:59"),
+                "timeZone": timezone,
+                "type": "3",  # Continuous period
+                "recurrence": {"period": CONTINUOUS},
+            }
+
         # Weekly recurring ("säännöllinen toiminta"). The server renders a
         # schedule with no weekly times or no end date as a broken open-ended
         # recurrence (1000 occurrences at garbage times), so refuse to build one.
         if not schedule.get("weekly") or not schedule.get("end_date"):
             raise ValueError(
-                "schedule needs either date/start_time/end_time (one-off "
-                "event) or start_date/end_date/weekly (weekly recurrence)"
+                "schedule needs either date/start_time/end_time (one-off event), "
+                "start_date/end_date/weekly (weekly recurrence) or "
+                "start_date/end_date/period: P1D (continuous period)"
             )
         return {
             "start": date_to_timestamp(schedule.get("start_date", "")),
@@ -996,6 +1028,8 @@ class Transformer:
         event = get_nested(channel, "events[0]") or {}
         if event.get("type") == "1":
             result["schedule"] = one_off_schedule(event)
+        elif event.get("type") == "3" and get_nested(event, "recurrence.period") == CONTINUOUS:
+            result["schedule"] = continuous_schedule(event)
         elif event:
             weekly = SpecialCases.handle_weekly_schedule(wrapped, "from_api")
             if weekly:

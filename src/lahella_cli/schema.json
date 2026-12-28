@@ -123,8 +123,9 @@
     },
     "recurrencePeriod": {
       "type": "string",
-      "description": "P1W = every week, P2W = every second week, up to P4W.",
+      "description": "P1W = every week, P2W = every second week, up to P4W. P1D = a continuous period (\"ajanjakso\") from start_date to end_date, without weekly times.",
       "enum": [
+        "P1D",
         "P1W",
         "P2W",
         "P3W",
@@ -143,7 +144,7 @@
         "end_date": {
           "type": "string",
           "format": "date",
-          "description": "Last day of the recurrence (inclusive). For a one-off event only needed if it ends on a later day.",
+          "description": "Last day of the recurrence or period (inclusive). For a one-off event only needed if it ends on a later day.",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
         },
         "timezone": {
@@ -156,7 +157,7 @@
         "period": {
           "$ref": "#/$defs/recurrencePeriod",
           "default": "P1W",
-          "description": "Recurrence period sent to the API (recurrence.period). Default P1W (weekly)."
+          "description": "How often a weekly activity repeats. Default P1W (weekly). P1D makes a continuous period instead."
         },
         "weekly": {
           "type": "array",
@@ -205,7 +206,28 @@
             "start_date",
             "end_date",
             "weekly"
-          ]
+          ],
+          "properties": {
+            "period": {
+              "not": {
+                "const": "P1D"
+              }
+            }
+          }
+        },
+        {
+          "required": [
+            "start_date",
+            "end_date",
+            "period"
+          ],
+          "properties": {
+            "period": {
+              "const": "P1D"
+            },
+            "weekly": false,
+            "exclude": false
+          }
         }
       ],
       "additionalProperties": false

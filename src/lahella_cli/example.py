@@ -55,7 +55,7 @@ events:
       start_date: "{start}"
       end_date: "{end}"
       exclude: ["{cancelled}"]  # skip a single session
-      # period: P2W  # every second week
+      # period: P2W  # every second week; P1D without weekly: a continuous period
       weekly:
         - weekday: 2  # Tuesday (1 = Monday, 7 = Sunday)
           start_time: "08:00"

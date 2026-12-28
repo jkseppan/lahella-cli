@@ -16,7 +16,7 @@ from typing import Any
 
 from jsonschema import Draft7Validator
 
-from .field_mapping import LOCALES, extract_html_text, get_nested
+from .field_mapping import CONTINUOUS, LOCALES, extract_html_text, get_nested
 
 # Text lengths the website's form allows, counted without markup.
 MAX_LENGTHS = {"title": 60, "summary": 150, "description": 2500, "pricing.info": 500}
@@ -95,8 +95,9 @@ def _describe(error: Any) -> list[str]:
             return [f"{where}: should be of type {error.validator_value}, not {value!r}"]
         case "oneOf":
             return [
-                f"{where}: needs either date, start_time and end_time (one-off event) "
-                "or start_date, end_date and weekly (weekly activity)"
+                f"{where}: needs either date, start_time and end_time (one-off event), "
+                "start_date, end_date and weekly (weekly activity), or start_date, end_date "
+                "and period: P1D without weekly or exclude (continuous period)"
             ]
         case "pattern":
             last = where.rsplit("_", 1)[-1].rsplit(".", 1)[-1]
@@ -116,6 +117,8 @@ def sessions(schedule: dict) -> list[date]:
         return [date.fromisoformat(schedule["date"])]
     start = date.fromisoformat(schedule["start_date"])
     end = date.fromisoformat(schedule["end_date"])
+    if schedule.get("period") == CONTINUOUS:
+        return [start + timedelta(days=n) for n in range((end - start).days + 1)]
     step = timedelta(weeks=int(schedule.get("period", "P1W")[1:-1]))
     excluded = {date.fromisoformat(d) for d in schedule.get("exclude", [])}
     weekdays = sorted({w["weekday"] for w in schedule["weekly"]})
@@ -134,6 +137,8 @@ def describe_schedule(schedule: dict) -> str:
     """One line for humans: what will actually be on the calendar."""
     if schedule.get("date"):
         return f"{schedule['date']} {schedule['start_time']}-{schedule['end_time']}"
+    if schedule.get("period") == CONTINUOUS:
+        return f"continuously, {schedule['start_date']} to {schedule['end_date']}"
     times = ", ".join(
         f"{WEEKDAYS[w['weekday'] - 1]} {w['start_time']}-{w['end_time']}"
         for w in schedule["weekly"]
@@ -236,12 +241,12 @@ def _check_schedule(schedule: dict, where: str, report: Report) -> None:
     if schedule["end_date"] < schedule["start_date"]:
         report.errors.append(f"{where}: end_date is before start_date")
         return
-    for w in schedule["weekly"]:
+    for w in schedule.get("weekly", []):
         if w["end_time"] == "00:00" and w["start_time"] != "00:00":
             report.warnings.append(f"{where}: lasts until midnight")
         elif w["end_time"] <= w["start_time"]:
             report.errors.append(f"{where}: end_time {w['end_time']} is not after start_time")
-    for i, a in enumerate(schedule["weekly"]):
+    for i, a in enumerate(schedule.get("weekly", [])):
         for b in schedule["weekly"][i + 1 :]:
             if (
                 a["weekday"] == b["weekday"]
