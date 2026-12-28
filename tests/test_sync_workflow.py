@@ -230,8 +230,8 @@ def test_diff_lists_everything_that_is_sent(server, events):
     result = run("sync", "Alkeiskurssi", ok=False)
     assert result.exit_code == 1
     assert "1 change(s)" in result.output
-    assert "map pin" in result.output
-    run("sync", "Alkeiskurssi", "--apply", "--yes")
+    assert "pin on the map stays" in result.output
+    CliRunner().invoke(cli, ["sync", "Alkeiskurssi", "--apply"], input="y\n")
     changed = server.db["1"]["traits"]["channels"][0]
     assert changed["translations"]["fi"]["address"]["street"] == "Uusikatu 9"
     assert "externalPlaceIds" not in changed  # belonged to the old address
@@ -426,6 +426,129 @@ def test_anything_the_server_changes_is_reported(server, events, damage):
         FakeServer.__call__ = saved
     assert result.exit_code == 2
     assert "did not keep everything" in result.output
+
+
+@pytest.mark.parametrize(
+    "remove",
+    [
+        lambda e: e["title"].pop("sv"),
+        lambda e: e["schedule"].pop("exclude"),
+        lambda e: e["schedule"].pop("period"),
+        lambda e: e["registration"].update(required=False),
+        lambda e: e["contacts"].update(list=[]),
+        lambda e: e["demographics"].pop("gender"),
+    ],
+)
+def test_removals_the_server_ignores_are_reported(server, tmp_path, remove):
+    place = server.db["1"]["traits"]["channels"][0]
+    place["registrationRequired"] = True
+    place["events"][0]["recurrence"].update(gap="P1W", exclude=[date_to_timestamp("2027-01-19")])
+    run("download", "-o", "events.yaml")
+    edit(tmp_path / "events.yaml", remove)
+    server.ignore_updates = True
+    result = run("sync", "1", "--apply", "--yes", ok=False)
+    assert result.exit_code == 2
+    assert "did not keep everything" in result.output
+    server.ignore_updates = False
+    assert "Applied and checked." in run("sync", "1", "--apply", "--yes").output
+
+
+def test_moving_the_pin_is_shown_and_sent(server, events):
+    edit(events, lambda e: e["location"]["address"].update(coordinates=[25.0, 60.3]))
+    assert "location.address.coordinates" in run("sync", "1", ok=False).output
+    run("sync", "1", "--apply", "--yes")
+    place = server.db["1"]["traits"]["channels"][0]
+    assert place["map"]["center"]["coordinates"] == [25.0, 60.3]
+    assert "no changes" in run("sync", "1").output
+
+
+def test_old_errors_do_not_hide_new_ones(server, tmp_path):
+    _first, second = server.db["3"]["traits"]["channels"]
+    second["events"] = [{"type": "3", "start": 1, "end": 2, "recurrence": {"period": "P1D"}}]
+    server.db["3"]["traits"]["contacts"][0].update(type="phone", value="12")
+    server.db = {"3": server.db["3"]}
+    path = tmp_path / "events.yaml"
+    run("download", "-o", "events.yaml")
+    # An old error at a new position is still an old error.
+    edit(path, lambda e: e["contacts"]["list"].insert(0, {"type": "phone", "value": "+358 9 1"}))
+    run("sync", "1", "--apply", "--yes")
+
+    def break_first_place(event):
+        event["channels"][0]["registration"]["url"] = "oops"
+        event["channels"][0]["location"]["address"]["coordinates"] = [60.2, 24.9]
+        event["channels"][0]["schedule"]["start_date"] = "2028-01-01"
+
+    server.requests.clear()
+    edit(path, break_first_place)
+    output = run("sync", "1", "--apply", "--yes", ok=False).output
+    for message in ("not a web address", "longitude comes first", "before start_date"):
+        assert message in output
+    assert not server.writes()
+
+
+def test_place_becomes_an_online_course(server, events):
+    def change(event):
+        event["location"] = {"type": "online", "www": "https://online.example/"}
+
+    server.db["1"]["traits"]["channels"][0]["events"].pop()
+    edit(events, change)
+    assert "Applied and checked." in run("sync", "1", "--apply", "--yes").output
+    place = server.db["1"]["traits"]["channels"][0]
+    assert place["type"] == ["online"]
+    assert "map" not in place
+
+
+def test_hidden_schedule_does_not_move_unnoticed(server, events):
+    edit(events, lambda e: e["location"]["address"].update(street="Muu 1", city="Espoo"))
+    result = run("sync", "1", "--apply", "--yes", ok=False)
+    assert "does not show move to Muu 1" in result.output
+    assert not server.writes()
+
+
+@pytest.mark.parametrize("old", [{"period": "P2W"}, {"period": "P2W", "gap": None}, {"gap": "P1W"}])
+@pytest.mark.parametrize("new", ["P1W", "P3W"])
+def test_period_can_be_changed_from_any_form(old, new):
+    original = activity("1", "A", [channel("c", "Katu 1", weekly_event(**old))])
+    local = convert_activity_to_yaml_schema(original)
+    local["schedule"]["period"] = new
+    plan = plan_update(local, original, "G1")
+    assert [d.path for d in plan.diffs] == ["schedule.period"]
+    changed = {**original, "traits": plan.payload["traits"]}
+    assert convert_activity_to_yaml_schema(changed)["schedule"].get("period", "P1W") == new
+
+
+def test_daily_schedule_is_left_to_the_website():
+    event = {"type": "3", "start": 1, "end": 2, "recurrence": {"period": "P1D"}}
+    original = activity("1", "A", [channel("c", "Katu 1", event)])
+    local = convert_activity_to_yaml_schema(original)
+    local["schedule"] = {"date": "2027-02-01", "start_time": "18:00", "end_time": "19:00"}
+    with pytest.raises(ValueError, match="only be changed on the website"):
+        plan_update(local, original, "G1")
+
+
+def test_empty_and_missing_are_the_same(server, events):
+    server.db["1"]["traits"].update(photoAlt="", region=[])
+    edit(events, lambda e: (e.pop("image", None), e["location"].pop("regions")))
+    assert "no changes" in run("sync", "1").output
+
+
+def test_regions_are_not_guessed_when_they_are_known(server, events):
+    server.db["1"]["traits"]["region"] = []  # the whole country
+    edit(events, lambda e: e["location"].pop("regions"))
+    assert "no changes" in run("sync", "1").output
+    edit(events, lambda e: e["location"]["address"].update(city="Espoo"))
+    assert "region" not in run("sync", "1", ok=False).output
+    server.db["1"]["traits"]["region"] = ["city/FI/Helsinki"]  # follows the address
+    assert "location.regions" in run("sync", "1", ok=False).output
+
+
+def test_file_edited_during_sync_is_not_overwritten(server, new_events, tmp_path):
+    run("create", "1")
+    (tmp_path / "photo.jpg").write_bytes(b"\xff\xd8\xff\xe0 another picture")
+    edited = new_events.read_text() + "# edited\n"
+    server.after_get = lambda _s: new_events.write_text(edited)
+    assert "edited in the meantime" in run("sync", "1", "--apply", "--yes", ok=False).output
+    assert new_events.read_text() == edited
 
 
 def test_new_items_are_sent_and_checked_with_the_same_ids(server, events):
@@ -702,6 +825,27 @@ def test_common_mistakes_stop_create(server, new_events, old, new, message):
 def test_exclude_without_session_warns(new_events):
     replace(new_events, "    weekly:", '    exclude: ["2027-02-14"]\n    weekly:')
     assert "exclude 2027-02-14 (Sun) has no session" in run("validate").output
+
+
+def test_long_texts_are_noticed(new_events):
+    replace(new_events, "{type: free}", f"{{type: free, info: {{fi: {'a' * 501}}}}}")
+    replace(new_events, "Pitkästi", "b" * 2501)
+    output = run("validate").output
+    assert "pricing.info.fi: 501 characters" in output
+    assert "description.fi: 2501 characters" in output
+
+
+def test_empty_regions_mean_the_whole_country(new_events):
+    replace(new_events, "  location:\n", "  location:\n    regions: []\n")
+    payload = json.loads(run("create", "1", "--dry-run").stdout)
+    assert payload["traits"]["region"] == []
+
+
+def test_unusual_but_possible_values_are_accepted(new_events):
+    replace(new_events, '"19:30"', '"00:00"')
+    replace(new_events, "  location:", "  registration: {url: HTTPS://a.example/b, "
+            "phone: 040–123 4567 (ma-pe)}\n  location:")
+    assert "2 warning(s)" in run("validate").output
 
 
 def test_sessions_follow_calendar_weeks():

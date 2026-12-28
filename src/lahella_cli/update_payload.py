@@ -15,7 +15,14 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
 from .activity_diff import FieldDiff, diff_activities
-from .field_mapping import Transformer, get_nested, html_texts_equal
+from .field_mapping import (
+    Transformer,
+    explicit_regions,
+    get_nested,
+    html_texts_equal,
+    recurrence_to_period,
+    regions_from_address,
+)
 
 # What the website's form removes from the fetched activity before its PUT.
 SERVER_ONLY_KEYS = ("_id", "_key", "_rev", "links")
@@ -95,7 +102,16 @@ def plan_update(
     if photo:
         want["traits"]["photo"] = photo
 
+    # Without regions in the YAML, they follow the address if they did so before.
+    if explicit_regions(local) is None:
+        current = base["traits"].get("region")
+        if set(current or []) != set(regions_from_address(server_yaml)):
+            want["traits"].pop("region", None)
+            if current is not None:
+                want["traits"]["region"] = current
+
     warnings = _settle_map_pins(want["traits"], base["traits"])
+    _refuse_unsupported_schedules(server_traits, base["traits"], want["traits"])
 
     payload = {
         k: v for k, v in copy.deepcopy(server_activity).items() if k not in SERVER_ONLY_KEYS
@@ -106,7 +122,10 @@ def plan_update(
 
     diffs = _diff_payload(payload, server_activity)
     _check_edit_arrived(payload, want, schedules)
-    losses = _undisclosed_changes(server_activity, payload, bool(diffs))
+    losses = [
+        *_moved_hidden_schedules(server_traits, base["traits"], want["traits"]),
+        *_undisclosed_changes(server_activity, payload, diffs),
+    ]
     return UpdatePlan(payload, diffs, warnings, losses)
 
 
@@ -190,31 +209,54 @@ def _match_contact_ids(want: dict, base: dict) -> None:
 
 
 def _settle_map_pins(want: dict, base: dict) -> list[str]:
-    """
-    Decide what to send for map coordinates; returns warnings.
-
-    Coordinates belong to the address: as long as that is unchanged the
-    server's pin stays, whatever (possibly outdated) numbers the YAML holds.
-    """
+    """Keep the pin of a place whose coordinates are not given; returns warnings."""
     warnings = []
     by_id = {c["id"]: c for c in base.get("channels", [])}
     for channel in want.get("channels", []):
         old = by_id.get(channel["id"])
-        if not old or "map" not in old:
+        if not old or "map" not in old or not get_nested(channel, "translations.fi.address"):
             continue
         if "map" not in channel:
-            channel["map"] = copy.deepcopy(old["map"])  # coordinates not given
-        if not get_nested(channel, "translations.fi.address.street"):
-            continue  # no street: the pin is placed by hand
-        pin_moved = old["map"]["center"] != channel["map"]["center"]
-        if not _address_changed(channel, old):
-            channel["map"]["center"] = old["map"]["center"]
-        elif not pin_moved:
+            channel["map"] = copy.deepcopy(old["map"])
+        if _address_changed(channel, old) and old["map"]["center"] == channel["map"]["center"]:
             warnings.append(
-                "The address changes but address.coordinates does not. "
-                "Check the map pin on the website afterwards."
+                "The address changes but address.coordinates does not, so the pin on the map "
+                "stays where it was."
             )
     return warnings
+
+
+def _refuse_unsupported_schedules(server: dict, base: dict, want: dict) -> None:
+    """Editing a schedule that the YAML cannot express would leave both in place."""
+    unsupported = {
+        c["id"]
+        for c, original in zip(base.get("channels", []), server.get("channels") or [], strict=False)
+        if original.get("events") and not c["events"]
+    }
+    for channel in want.get("channels", []):
+        if channel["id"] in unsupported and channel["events"]:
+            raise ValueError(
+                "this type of schedule can only be changed on the website; do that first and "
+                "download the activity again"
+            )
+
+
+def _moved_hidden_schedules(server: dict, base: dict, want: dict) -> list[str]:
+    """Hidden schedules stay with their place, also when it gets a new address."""
+    new = {c["id"]: c for c in want.get("channels", [])}
+    result = []
+    for old, original in zip(base.get("channels", []), server.get("channels") or [], strict=False):
+        events = original.get("events") or []
+        recurrence = get_nested(original, "events[0].recurrence", {})
+        hidden = (
+            len(events) > 1
+            or recurrence.get("replacedExcludeDates")
+            or recurrence.get("includedDates")
+        )
+        if hidden and old["id"] in new and _address_changed(old, new[old["id"]]):
+            street = get_nested(new[old["id"]], "translations.fi.address.street") or "a new address"
+            result.append(f"schedules that the YAML does not show move to {street}")
+    return result
 
 
 def _address_changed(a: dict, b: dict) -> bool:
@@ -298,6 +340,12 @@ def _patch(server: Any, base: Any, want: Any) -> Any:
                 patched = _patch(server.get(key), base[key], want[key])
                 if patched is not None or key in server:
                     result[key] = patched
+        if "daySpecificTimes" in want and recurrence_to_period(base) != recurrence_to_period(want):
+            # These two only make sense together.
+            for key in ("period", "gap"):
+                result.pop(key, None)
+                if key in want:
+                    result[key] = want[key]
         return result
 
     if all(_is_list_of_dicts(x) for x in (server, base, want)):
@@ -342,7 +390,12 @@ def _diff_payload(payload: dict, server_activity: dict) -> list[FieldDiff]:
             result[f"channels[{n}]"] = single
         return result
 
-    return diff_activities(view(payload), view(server_activity))
+    empty = (None, "", [], {})  # there is no difference between empty and missing
+    return [
+        d
+        for d in diff_activities(view(payload), view(server_activity))
+        if d.local_value not in empty or d.server_value not in empty
+    ]
 
 
 def _check_edit_arrived(payload: dict, want: dict, opaque_schedules: list[dict]) -> None:
@@ -417,9 +470,10 @@ def raw_changes(old: Any, new: Any, path: str = "", whole_item: bool = False) ->
         yield Change(path, old, new, whole_item)
 
 
-def _undisclosed_changes(server: dict, payload: dict, has_diffs: bool) -> list[str]:
+def _undisclosed_changes(server: dict, payload: dict, diffs: list[FieldDiff]) -> list[str]:
     """Describe the changes in a payload that the diff in YAML terms does not show."""
     result = []
+    shown = [re.sub(r"\[\d+\]", "", d.path) for d in diffs]
     current = {k: v for k, v in server.items() if k not in SERVER_ONLY_KEYS}
     for change in raw_changes(current, payload):
         path = change.path.removeprefix("traits.")
@@ -431,13 +485,42 @@ def _undisclosed_changes(server: dict, payload: dict, has_diffs: bool) -> list[s
             message = f"{where}an additional schedule"
         elif re.search(r"\.(replacedExcludeDates|includedDates)\b", path):
             message = f"{where}sessions with an exceptional time"
-        elif has_diffs and (_is_shown(path) or path.endswith(".recurrence.weekdays")):
-            continue  # weekdays: an older, redundant way to say the same
+        elif _is_in_diff(change, path, shown):
+            continue
         else:
             message = path
         if message not in result:
             result.append(message)
     return result
+
+
+# Where to look for a change to a path below traits in the diff.
+_YAML_SECTIONS = [
+    (r"demographic", "demographics"),
+    (r"region", "regions"),
+    (r"contacts", "contacts"),
+    (r"channels\.events", "schedule"),
+    (r"channels\.registration.*|channels\.translations\.\w+\.registration", "registration"),
+    (r"channels\.map\.center", "coordinates"),
+    (r"channels\.map\.zoom", "zoom"),
+    (r"channels\.translations\.\w+\.address", "address"),
+    (r"channels\.translations\.\w+\.summary", "summary"),
+    (r"channels", "location"),
+]
+
+
+def _is_in_diff(change: Change, path: str, shown: list[str]) -> bool:
+    if not _is_shown(path) and not path.endswith(".recurrence.weekdays"):
+        return False  # weekdays: an older, redundant way to say the same
+    path = re.sub(r"\[\d+\]", "", path)
+    if change.whole_item or (path.startswith("channels.map") and _is_blank(change.new)):
+        # Added and removed items are shown as a whole, and a pin only
+        # disappears together with its address.
+        return any(p.startswith(("channels", "contacts", "schedule", "location")) for p in shown)
+    section = next((name for p, name in _YAML_SECTIONS if re.match(rf"({p})\b", path)), None)
+    if section:
+        return any(section in p.split(".") for p in shown)
+    return any(p == _MAPPED[path] or p.startswith(f"{_MAPPED[path]}.") for p in shown)
 
 
 # Maintained by the server, so they may change in any update.
@@ -447,24 +530,37 @@ _SERVER_MANAGED = {
 }
 
 
-def problems_after_sending(sent: dict, after: dict) -> list[str]:
+def problems_after_sending(sent: dict, after: dict, before: dict | None = None) -> list[str]:
     """
     Compare what was sent with what the server has afterwards.
 
     Values that the server fills in (such as ids) are fine; anything that is
-    missing or different, and any additional place or schedule, is not.
+    missing or different, and any additional place or schedule, is not. Nor is
+    a value that was there ``before`` and should have been removed.
     """
+
+    def own(activity: dict) -> dict:
+        return {k: v for k, v in activity.items() if k not in _SERVER_MANAGED}
+
+    def anywhere(path: str) -> str:
+        return re.sub(r"\[\d+\]", "[]", path)
+
+    removed = [
+        (anywhere(c.path), c.old) for c in raw_changes(own(before or {}), own(sent))
+        if _is_blank(c.new)
+    ]
     result = []
-    for change in raw_changes(
-        {k: v for k, v in sent.items() if k not in _SERVER_MANAGED},
-        {k: v for k, v in after.items() if k not in _SERVER_MANAGED},
-    ):
+    for change in raw_changes(own(sent), own(after)):
         path = change.path.removeprefix("traits.")
         if change.whole_item:
             item = path[: path.rindex("]") + 1]
             message = f"{'missing' if _is_blank(change.new) else 'unexpected'}: {item}"
         elif _is_blank(change.old):
-            continue
+            if change.old is not False and (anywhere(change.path), change.new) not in removed:
+                continue
+            message = f"{path}: should be empty, now {change.new!r}"
+            if change.old is False:
+                message = f"{path}: sent False, now {change.new!r}"
         elif _is_blank(change.new):
             message = f"missing: {path}"
         else:
@@ -514,7 +610,7 @@ _HIDDEN = re.compile(
 )
 
 _MAPPED = {
-    re.sub(r"\[\d+\]", "[]", spec.api_path).removeprefix("traits.")
+    re.sub(r"\[\d+\]", "[]", spec.api_path).removeprefix("traits."): spec.yaml_path
     for spec in Transformer().mappings
 }
 

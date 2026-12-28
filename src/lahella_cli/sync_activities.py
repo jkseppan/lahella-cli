@@ -61,6 +61,9 @@ def apply_plan(
     return update_activity(session, activity_id, plan.payload)
 
 
-def check_result(session: httpx.Client, sent: dict, activity_id: str, group_id: str) -> list[str]:
+def check_result(
+    session: httpx.Client, sent: dict, before: dict, activity_id: str, group_id: str
+) -> list[str]:
     """Fetch the activity again and list what differs from what was sent."""
-    return problems_after_sending(sent, fetch_own_activity(session, activity_id, group_id))
+    after = fetch_own_activity(session, activity_id, group_id)
+    return problems_after_sending(sent, after, before)

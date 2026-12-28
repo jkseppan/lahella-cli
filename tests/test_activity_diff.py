@@ -557,67 +557,14 @@ class TestImageHandling:
 
 
 class TestGeocodedCoordinates:
-    """Tests for filtering geocoded coordinates (when street address is present)."""
+    """Differences in coordinates are always shown."""
 
-    def test_ignores_coordinates_when_street_present_in_local(self):
-        """Coordinate diffs should be ignored when local has street address."""
+    def test_reports_coordinates_with_a_street(self):
+        """Coordinate diffs should be reported when there is a street."""
         local = {
             "location": {
                 "address": {
-                    "street": "Nervanderinkatu 8",
-                    "postal_code": "00100",
-                    "city": "Helsinki",
-                    "coordinates": [24.93033, 60.17235],
-                }
-            }
-        }
-        server = {
-            "location": {
-                "address": {
-                    "street": "Nervanderinkatu 8",
-                    "postal_code": "00100",
-                    "city": "Helsinki",
-                    "coordinates": [24.9384, 60.1699],  # Different (geocoded)
-                }
-            }
-        }
-
-        diffs = diff_activities(local, server)
-
-        # Should not report coordinate diff when street is present
-        assert not any(d.path == "location.address.coordinates" for d in diffs)
-
-    def test_ignores_coordinates_when_street_present_in_server(self):
-        """Coordinate diffs should be ignored when server has street address."""
-        local = {
-            "location": {
-                "address": {
-                    "postal_code": "00100",
-                    "coordinates": [24.93033, 60.17235],
-                }
-            }
-        }
-        server = {
-            "location": {
-                "address": {
-                    "street": "Nervanderinkatu 8",
-                    "postal_code": "00100",
-                    "coordinates": [24.9384, 60.1699],  # Geocoded
-                }
-            }
-        }
-
-        diffs = diff_activities(local, server)
-
-        # Should not report coordinate diff when server geocoded the address
-        assert not any(d.path == "location.address.coordinates" for d in diffs)
-
-    def test_reports_coordinates_when_street_is_null(self):
-        """Coordinate diffs should be reported when street is null (user dragged marker)."""
-        local = {
-            "location": {
-                "address": {
-                    "street": None,
+                    "street": "Katu 1",
                     "postal_code": "00180",
                     "city": "Helsinki",
                     "coordinates": [24.883818, 60.174580],  # User dragged marker
@@ -627,7 +574,7 @@ class TestGeocodedCoordinates:
         server = {
             "location": {
                 "address": {
-                    "street": None,
+                    "street": "Katu 1",
                     "postal_code": "00180",
                     "city": "Helsinki",
                     "coordinates": [24.9384, 60.1699],  # Different
@@ -637,7 +584,7 @@ class TestGeocodedCoordinates:
 
         diffs = diff_activities(local, server)
 
-        # Should report coordinate diff when street is null (user-controlled)
+        # Should report coordinate diff when there is a street
         coord_diffs = [d for d in diffs if d.path == "location.address.coordinates"]
         assert len(coord_diffs) == 1
 

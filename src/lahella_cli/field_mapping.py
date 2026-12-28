@@ -340,6 +340,27 @@ def period_to_recurrence(period: str) -> dict:
     return {"period": period}
 
 
+def explicit_regions(course: dict) -> list[str] | None:
+    """The regions given in the YAML, or None if there are none given."""
+    for regions in (course.get("regions"), get_nested(course, "location.regions")):
+        if regions is not None:
+            return regions
+    lists = [get_nested(ch, "location.regions") for ch in course.get("channels") or []]
+    if all(regions is None for regions in lists):
+        return None
+    return [r for regions in lists for r in regions or []]
+
+
+def regions_from_address(course: dict) -> list[str]:
+    """The cities where an activity takes place."""
+    result = []
+    for channel in course.get("channels") or [course]:
+        address = get_nested(channel, "location.address", {})
+        if address.get("city"):
+            result.append(f"city/{address.get('country', 'FI')}/{address['city']}")
+    return result
+
+
 class Transforms:
     """Registry of bidirectional transformations."""
 
@@ -639,10 +660,10 @@ class SpecialCases:
             contacts = get_nested(data, "traits.contacts", [])
             result = []
             for contact in contacts:
-                trans = contact.get("translations", {})
+                trans = contact.get("translations") or {}
                 desc = {}
                 for lang, t in trans.items():
-                    if t.get("description"):
+                    if t and t.get("description"):
                         desc[lang] = t["description"]
                 entry = {
                     "type": contact.get("type"),
@@ -758,7 +779,9 @@ class SpecialCases:
             "type": "4",  # Weekly recurring
             "recurrence": {
                 **period_to_recurrence(schedule.get("period", "P1W")),
-                "exclude": [date_to_timestamp(d) for d in schedule.get("exclude", [])],
+                "exclude": [
+                    date_to_timestamp(d) for d in dict.fromkeys(schedule.get("exclude", []))
+                ],
                 "end": date_to_timestamp(schedule["end_date"]),
                 "daySpecificTimes": SpecialCases.handle_weekly_schedule(
                     {"schedule": schedule}, "to_api"
@@ -901,17 +924,10 @@ class Transformer:
             ],
         )
 
-        regions = (
-            course.get("regions")
-            or get_nested(course, "location.regions")
-            or [r for ch in channels for r in get_nested(ch, "location.regions", [])]
-            or [
-                f"city/{a.get('country', 'FI')}/{a['city']}"
-                for ch in channels
-                if (a := get_nested(ch, "location.address", {})).get("city")
-            ]
-        )
-        if regions:
+        regions = explicit_regions(course)
+        if regions is None:
+            regions = regions_from_address(course) or None
+        if regions is not None:  # an empty list is for national activities
             set_nested(result, "traits.region", list(dict.fromkeys(regions)))
 
         return result
@@ -949,7 +965,7 @@ class Transformer:
             # Several places/times: everything channel-specific lives under
             # channels[], and nothing is repeated at the top level.
             location = result.pop("location", {})
-            if location.get("regions"):
+            if location.get("regions") is not None:
                 result["regions"] = location["regions"]
             result["channels"] = [self._channel_to_yaml(ch, channel_specs) for ch in channels]
         elif channels:

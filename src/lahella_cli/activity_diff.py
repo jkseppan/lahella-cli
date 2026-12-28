@@ -148,41 +148,6 @@ def _is_server_generated_field(path: str) -> bool:
     return any(path.endswith(suffix) for suffix in SERVER_GENERATED_SUFFIXES)
 
 
-def _filter_geocoded_coordinates(
-    diffs: list[FieldDiff],
-    local_flat: dict[str, Any],
-    server_flat: dict[str, Any],
-) -> list[FieldDiff]:
-    """
-    Filter out coordinate diffs when street address is present.
-
-    Server geocodes street addresses and overrides coordinates.
-    Only report coordinate diffs when street is null (user can drag marker).
-    """
-    filtered = []
-    for diff in diffs:
-        if not diff.path.endswith(".coordinates"):
-            filtered.append(diff)
-            continue
-
-        # Get the street field path (replace .coordinates with .street)
-        street_path = diff.path.replace(".coordinates", ".street")
-
-        # Check if either local or server has a street address
-        local_street = local_flat.get(street_path)
-        server_street = server_flat.get(street_path)
-
-        # If either side has a street address, server will geocode it
-        # So ignore coordinate differences (user can't control them)
-        if local_street or server_street:
-            continue
-
-        # No street address on either side - coordinates are user-controlled
-        filtered.append(diff)
-
-    return filtered
-
-
 def _strip_server_only_fields(local_obj: Any, server_obj: Any) -> tuple[Any, Any]:
     """
     Strip server-generated fields from server that don't exist in local.
@@ -280,10 +245,6 @@ def diff_activities(
     server_image_id = server_flat.get("image.id")
     if local_image_id and server_image_id and local_image_id == server_image_id:
         diffs = [d for d in diffs if d.path != "image.path"]
-
-    # Filter out coordinate diffs when street address is present
-    # (server geocodes street addresses and overrides coordinates)
-    diffs = _filter_geocoded_coordinates(diffs, local_flat, server_flat)
 
     return diffs
 

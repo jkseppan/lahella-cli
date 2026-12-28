@@ -42,13 +42,20 @@ def dump_to_string(yaml: YAML, data: Any) -> str:
     return stream.getvalue()
 
 
-def load_round_trip(path: Path) -> tuple[YAML, Any]:
+class RoundTripYAML(YAML):
+    """Remembers what it has read, to notice if someone else edits the file."""
+
+    text: str | None = None
+
+
+def load_round_trip(path: Path) -> tuple[RoundTripYAML, Any]:
     """Load a YAML file so that it can be saved with minimal changes.
 
     Returns a YAML instance set up with the file's own quoting and indentation.
     """
     text = path.read_text(encoding="utf-8")
-    yaml = YAML()
+    yaml = RoundTripYAML()
+    yaml.text = text
     yaml.preserve_quotes = True
     yaml.width = 1_000_000  # never re-wrap long HTML texts
     _data, indent, offset = load_yaml_guess_indent(text)
@@ -57,5 +64,10 @@ def load_round_trip(path: Path) -> tuple[YAML, Any]:
     return yaml, yaml.load(text)
 
 
-def save_round_trip(yaml: YAML, data: Any, path: Path, *, private: bool = False) -> None:
-    write_atomic(path, dump_to_string(yaml, data), private=private)
+def save_round_trip(yaml: RoundTripYAML, data: Any, path: Path, *, private: bool = False) -> None:
+    """Save changes, or raise OSError if the file has been edited since it was loaded."""
+    if yaml.text is not None and path.read_text(encoding="utf-8") != yaml.text:
+        raise OSError(f"{path} was edited in the meantime")
+    text = dump_to_string(yaml, data)
+    write_atomic(path, text, private=private)
+    yaml.text = text

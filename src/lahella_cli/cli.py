@@ -43,8 +43,14 @@ from .sync_activities import (
     is_open_on_website,
 )
 from .update_payload import build_payload, plan_update
-from .validate import check_document, describe_schedule, validate_event
-from .yaml_file import dump_to_string, load_round_trip, save_round_trip, write_atomic
+from .validate import check_document, describe_schedule, new_problems, validate_event
+from .yaml_file import (
+    RoundTripYAML,
+    dump_to_string,
+    load_round_trip,
+    save_round_trip,
+    write_atomic,
+)
 
 AUTH_FILE = Path("auth.yaml")
 EVENTS_FILE = Path("events.yaml")
@@ -156,7 +162,7 @@ def sync_exit_code(n_diffs: int, n_applied: int, had_errors: bool) -> int:
     return 1
 
 
-def _load_events_config(file_: Path) -> tuple[YAML, dict, list[dict]]:
+def _load_events_config(file_: Path) -> tuple[RoundTripYAML, dict, list[dict]]:
     """Round-trip load an events YAML file, returning (yaml, config, events)."""
     if not file_.exists():
         raise click.ClickException(
@@ -563,7 +569,7 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
     click.echo(f"Wrote _key back into {file_} so future syncs match this activity.")
 
     try:
-        problems = check_result(session, payload, str(key), auth_cfg["group_id"])
+        problems = check_result(session, payload, {}, str(key), auth_cfg["group_id"])
     except Exception as e:
         raise click.ClickException(
             f"The activity was created, but checking it failed ({e}). Look at it on the website."
@@ -651,10 +657,8 @@ def sync(
             report = validate_event(local)
             # Do not complain about oddities that are already on the server.
             known = validate_event(convert_activity_to_yaml_schema(server_activity))
-            errors = [e for e in report.errors if e not in known.errors]
-            _show_problems(
-                title, errors, [w for w in report.warnings if w not in known.warnings]
-            )
+            errors = new_problems(report.errors, known.errors)
+            _show_problems(title, errors, new_problems(report.warnings, known.warnings))
             if errors:
                 had_errors = True
                 continue
@@ -717,7 +721,7 @@ def sync(
             continue
 
         try:
-            problems = check_result(session, plan.payload, server_key, group_id)
+            problems = check_result(session, plan.payload, server_activity, server_key, group_id)
         except Exception as e:  # report and continue
             click.echo(f"{title}: sent, but checking the result failed: {e}", err=True)
             had_errors = True

@@ -7,6 +7,8 @@ sooner or later produce some, so mistakes are caught here.
 import difflib
 import json
 import re
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from importlib import resources
@@ -166,8 +168,12 @@ def check_document(config: Any) -> list[str]:
 
 
 _EMAIL = re.compile(r"[^@\s,;]+@[^@\s,;]+\.[^@\s.,;]+")
-_PHONE = re.compile(r"\+?[\d\s()./-]+")
+_PHONE = re.compile(r"\+?[\d\s()./–-]+")
 _HOST = re.compile(r"[^\s/@:.]+(\.[^\s/@:.]+)+(:\d+)?([/?#]\S*)?")
+
+
+def _dict(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
 def _check_link(kind: str, value: Any, where: str, report: Report) -> None:
@@ -176,17 +182,18 @@ def _check_link(kind: str, value: Any, where: str, report: Report) -> None:
     if not value:
         return
     if kind == "www":
-        rest = re.sub(r"^https?://", "", value)
+        rest = re.sub(r"^https?://", "", value, flags=re.IGNORECASE)
         if not _HOST.fullmatch(rest):
             report.errors.append(f"{where}: {value!r} is not a web address")
         elif rest == value:
             report.warnings.append(f"{where}: {value!r} should start with https://")
     elif kind == "email" and not _EMAIL.fullmatch(value):
         report.errors.append(f"{where}: {value!r} is not an e-mail address")
-    elif kind == "phone" and not (
-        _PHONE.fullmatch(value) and len(re.sub(r"\D", "", value)) >= 3
-    ):
-        report.errors.append(f"{where}: {value!r} is not a phone number")
+    elif kind == "phone":
+        if "@" in value or len(re.sub(r"\D", "", value)) < 3:
+            report.errors.append(f"{where}: {value!r} is not a phone number")
+        elif not _PHONE.fullmatch(value):
+            report.warnings.append(f"{where}: {value!r} is more than a phone number")
 
 
 def _check_address(address: dict, where: str, report: Report) -> None:
@@ -210,7 +217,7 @@ def _check_schedule(schedule: dict, where: str, report: Report) -> None:
         without_exclusions = sessions({**schedule, "exclude": []})
         if schedule.get("end_date"):
             date.fromisoformat(schedule["end_date"])  # is it a real date?
-    except ValueError as e:
+    except (ValueError, OverflowError) as e:
         report.errors.append(f"{where}: {e}")
         return
     if schedule.get("date"):
@@ -230,7 +237,9 @@ def _check_schedule(schedule: dict, where: str, report: Report) -> None:
         report.errors.append(f"{where}: end_date is before start_date")
         return
     for w in schedule["weekly"]:
-        if w["end_time"] <= w["start_time"]:
+        if w["end_time"] == "00:00" and w["start_time"] != "00:00":
+            report.warnings.append(f"{where}: lasts until midnight")
+        elif w["end_time"] <= w["start_time"]:
             report.errors.append(f"{where}: end_time {w['end_time']} is not after start_time")
     for i, a in enumerate(schedule["weekly"]):
         for b in schedule["weekly"][i + 1 :]:
@@ -257,51 +266,86 @@ def validate_event(event: dict) -> Report:
     """Check one event from the YAML file."""
     event = _plain(event)
     report = Report()
+    malformed = set()
     for error in sorted(_EVENT_VALIDATOR.iter_errors(event), key=lambda e: str(e.absolute_path)):
         report.errors += _describe(error)
-    if report.errors:
-        return report  # the checks below assume the right structure
+        malformed.add(tuple(error.absolute_path))
+
+    def is_sound(*path: str | int) -> bool:
+        """Whether the checks below can assume the right structure at a path."""
+        return not any(p[: len(path)] == path for p in malformed)
+
+    def under(value: Any, *path: str | int) -> dict:
+        """The dictionary at a path, or an empty one if there is something wrong with it."""
+        return _dict(value) if is_sound(*path) else {}
 
     kind = event.get("type", "hobby")
-    for name in ("themes", "formats"):
-        for code in get_nested(event, f"categories.{name}", []):
-            if not code.startswith(TYPE_PREFIXES[kind]):
-                report.errors.append(f"categories.{name}: {code} does not belong to type {kind}")
+    if is_sound("type") and is_sound("categories"):
+        for name in ("themes", "formats"):
+            for code in get_nested(event, f"categories.{name}", []):
+                if not code.startswith(TYPE_PREFIXES[kind]):
+                    report.errors.append(
+                        f"categories.{name}: {code} does not belong to type {kind}"
+                    )
 
     if event.get("channels") and (event.get("location") or event.get("schedule")):
         report.errors.append(
             "use either location and schedule, or channels, not both "
             "(only channels would be sent)"
         )
-    for loc, title in event["title"].items():
+    for loc, title in under(event.get("title"), "title").items():
         if not title.strip():
             report.errors.append(f"title.{loc}: empty")
-    for i, contact in enumerate(get_nested(event, "contacts.list", []), 1):
-        _check_link(contact["type"], contact["value"], f"contacts.list[{i}].value", report)
-    channels = event.get("channels") or [event]
-    for i, channel in enumerate(channels, 1):
-        prefix = f"channels[{i}]." if event.get("channels") else ""
-        location = channel.get("location") or {}
-        if location.get("type", "place") == "place" and not location.get("address"):
-            report.errors.append(f"{prefix}location: missing address")
-        _check_address(location.get("address") or {}, f"{prefix}location.address", report)
-        _check_link("www", location.get("www") or "", f"{prefix}location.www", report)
-        _check_link("phone", location.get("phone") or "", f"{prefix}location.phone", report)
-        if not channel.get("schedule"):
-            report.errors.append(f"{prefix}schedule: missing")
-        else:
-            _check_schedule(channel["schedule"], f"{prefix}schedule", report)
-        registration = channel.get("registration") or event.get("registration") or {}
-        for name, link in (("url", "www"), ("email", "email"), ("phone", "phone")):
-            _check_link(link, registration.get(name) or "", f"{prefix}registration.{name}", report)
-        if registration.get("required") and not any(
-            registration.get(k) for k in ("url", "email", "phone", "info")
-        ):
-            report.warnings.append(f"{prefix}registration: required, but no way to register")
+    if is_sound("contacts"):
+        for i, contact in enumerate(get_nested(event, "contacts.list", []), 1):
+            _check_link(contact["type"], contact["value"], f"contacts.list[{i}].value", report)
 
-    for loc in event.get("required_locales") or []:
+    channels = event.get("channels") or [event]
+    for i, channel in enumerate(channels if isinstance(channels, list) else []):
+        if isinstance(channel, dict):
+            path = ("channels", i) if event.get("channels") else ()
+            _check_channel(event, channel, path, under, report)
+
+    pricing = under(event.get("pricing"), "pricing")
+    texts = {k: under(event.get(k), k) for k in ("title", "summary", "description")}
+    texts["pricing"] = pricing
+    locales = event.get("required_locales") if is_sound("required_locales") else None
+    _check_texts(texts, locales or [], report)
+    if pricing.get("type") == "paid" and not pricing.get("info"):
+        report.warnings.append("pricing: paid, but info does not say how much")
+    return report
+
+
+def _check_channel(
+    event: dict, channel: dict, path: tuple, under: Callable[..., dict], report: Report
+) -> None:
+    prefix = f"channels[{path[1] + 1}]." if path else ""
+    location = _dict(channel.get("location"))
+    if location.get("type", "place") == "place" and not location.get("address"):
+        report.errors.append(f"{prefix}location: missing address")
+    address = under(location.get("address"), *path, "location", "address", "coordinates")
+    _check_address(address, f"{prefix}location.address", report)
+    _check_link("www", location.get("www") or "", f"{prefix}location.www", report)
+    _check_link("phone", location.get("phone") or "", f"{prefix}location.phone", report)
+
+    if not channel.get("schedule"):
+        report.errors.append(f"{prefix}schedule: missing")
+    elif schedule := under(channel["schedule"], *path, "schedule"):
+        _check_schedule(schedule, f"{prefix}schedule", report)
+
+    registration = _dict(channel.get("registration") or event.get("registration"))
+    for name, link in (("url", "www"), ("email", "email"), ("phone", "phone")):
+        _check_link(link, registration.get(name) or "", f"{prefix}registration.{name}", report)
+    if registration.get("required") and not any(
+        registration.get(k) for k in ("url", "email", "phone", "info")
+    ):
+        report.warnings.append(f"{prefix}registration: required, but no way to register")
+
+
+def _check_texts(texts: dict[str, dict], required_locales: list[str], report: Report) -> None:
+    for loc in required_locales:
         needed = ("title", "summary", "description")
-        missing = [k for k in needed if not get_nested(event, f"{k}.{loc}")]
+        missing = [k for k in needed if not texts[k].get(loc)]
         if missing:
             report.warnings.append(
                 f"required_locales has {loc}, but {', '.join(missing)} has no {loc} text; "
@@ -309,11 +353,25 @@ def validate_event(event: dict) -> Report:
             )
     for name, limit in MAX_LENGTHS.items():
         for loc in LOCALES:
-            length = len(extract_html_text(get_nested(event, f"{name}.{loc}", "")))
+            text = get_nested(texts, f"{name}.{loc}", "")
+            length = len(extract_html_text(text))
             if length > limit:
                 report.warnings.append(
                     f"{name}.{loc}: {length} characters; the website allows {limit}"
                 )
-    if get_nested(event, "pricing.type") == "paid" and not get_nested(event, "pricing.info"):
-        report.warnings.append("pricing: paid, but info does not say how much")
-    return report
+
+
+def new_problems(messages: list[str], known: list[str]) -> list[str]:
+    """Leave out the known messages, wherever in a list they now are."""
+
+    def anywhere(message: str) -> str:
+        return re.sub(r"(channels|list)\[\d+\]", r"\1[]", message)
+
+    left = Counter(map(anywhere, known))
+    result = []
+    for message in messages:
+        if left[anywhere(message)] > 0:
+            left[anywhere(message)] -= 1
+        else:
+            result.append(message)
+    return result
