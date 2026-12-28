@@ -7,7 +7,7 @@ Library functions backing the ``lahella sync`` and ``lahella create`` subcommand
 
 import time
 
-import httpx
+import httpx2
 
 from .create_course import update_activity
 from .download_activities import fetch_activity_by_id
@@ -21,7 +21,7 @@ class ChangedMeanwhileError(Exception):
     """The activity was edited, or opened for editing, after the update was planned."""
 
 
-def fetch_own_activity(session: httpx.Client, activity_id: str, group_id: str) -> dict:
+def fetch_own_activity(session: httpx2.Client, activity_id: str, group_id: str) -> dict:
     """Fetch an activity, making sure that it belongs to the right organisation."""
     activity = fetch_activity_by_id(session, activity_id)
     owner = activity.get("group")
@@ -45,7 +45,7 @@ def _revision(activity: dict) -> object:
 
 
 def apply_plan(
-    session: httpx.Client, plan: UpdatePlan, server_activity: dict, group_id: str
+    session: httpx2.Client, plan: UpdatePlan, server_activity: dict, group_id: str
 ) -> dict:
     """
     Send exactly the payload in the plan, unless the activity has changed.
@@ -62,7 +62,7 @@ def apply_plan(
 
 
 def check_result(
-    session: httpx.Client, sent: dict, before: dict, activity_id: str, group_id: str
+    session: httpx2.Client, sent: dict, before: dict, activity_id: str, group_id: str
 ) -> list[str]:
     """Fetch the activity again and list what differs from what was sent."""
     after = fetch_own_activity(session, activity_id, group_id)

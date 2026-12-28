@@ -8,7 +8,7 @@ Handles token refresh and session management.
 import sys
 from pathlib import Path
 
-import httpx
+import httpx2
 from filelock import FileLock
 from ruamel.yaml import YAML
 
@@ -71,7 +71,7 @@ def update_cookies_in_file(cookies: dict) -> None:
     print("Updated cookies in auth.yaml", file=sys.stderr)
 
 
-def try_refresh_token(session: httpx.Client) -> bool:
+def try_refresh_token(session: httpx2.Client) -> bool:
     """
     Attempt to refresh the auth token using the refresh token.
     Returns True if successful, False otherwise.
@@ -112,20 +112,20 @@ def try_refresh_token(session: httpx.Client) -> bool:
         return False
 
 
-def get_authenticated_session(auto_refresh: bool = True) -> httpx.Client:
+def get_authenticated_session(auto_refresh: bool = True) -> httpx2.Client:
     """
-    Get an authenticated httpx.Client session.
+    Get an authenticated httpx2.Client session.
 
     Args:
         auto_refresh: If True, will attempt to refresh token if auth fails
 
     Returns:
-        Authenticated httpx.Client session
+        Authenticated httpx2.Client session
     """
     auth_config = load_auth_config()
     cookies = parse_cookies(auth_config["cookies"])
 
-    session = httpx.Client(timeout=60.0)
+    session = httpx2.Client(timeout=60.0)
     session.cookies.update(cookies)
     session.headers.update({
         "User-Agent": f"lahella-cli/{__version__} (+https://github.com/jkseppan/lahella-cli)",

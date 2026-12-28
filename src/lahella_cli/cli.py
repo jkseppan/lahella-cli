@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 import click
-import httpx
+import httpx2
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.error import YAMLError
@@ -262,12 +262,12 @@ def _fetch(function: Callable, *args) -> Any:
     """Call a function that gets something from the server, with a readable error."""
     try:
         return function(*args)
-    except (httpx.HTTPError, ValueError, TypeError) as e:
+    except (httpx2.HTTPError, ValueError, TypeError) as e:
         raise click.ClickException(f"Could not get the listings from the server: {e}") from e
 
 
 def _confirm_new_title(
-    session: httpx.Client, group_id: str, course: dict, events: list[dict]
+    session: httpx2.Client, group_id: str, course: dict, events: list[dict]
 ) -> None:
     """Ask before creating something that seems to be on the server already."""
     linked = {own_key(e) for e in events}
@@ -609,7 +609,7 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
     payload = build_payload(course, auth_cfg["group_id"], photo_id)
     try:
         result = create_activity(session, payload)
-    except httpx.TransportError as e:
+    except httpx2.TransportError as e:
         raise click.ClickException(
             f"The connection failed ({e}), so the activity may or may not have been "
             "created. Run `lahella list` before you try again."
@@ -807,7 +807,7 @@ def sync(
     _exit(ctx, sync_exit_code(n_diffs, n_applied, had_errors))
 
 
-def _report_unmatched(session: httpx.Client, group_id: str, events: list[dict]) -> None:
+def _report_unmatched(session: httpx2.Client, group_id: str, events: list[dict]) -> None:
     """Mention activities that exist only locally or only on the server."""
     for event in events:
         if not own_key(event):

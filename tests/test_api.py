@@ -7,7 +7,7 @@ Run with: uv run pytest test_api.py -v
 
 import json
 
-import httpx
+import httpx2
 import pytest
 from pytest_httpx import HTTPXMock
 from ruamel.yaml import YAML
@@ -276,7 +276,7 @@ class TestFetchActivities:
             json=mock_response,
         )
 
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             result = fetch_activities(client, "test-group")
 
         assert result["items"] == mock_response["items"]
@@ -288,7 +288,7 @@ class TestFetchActivities:
         mock_response = {"items": [], "total": 0, "hasMore": False}
         httpx_mock.add_response(json=mock_response)
 
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             fetch_activities(client, "test-group", limit=50, skip=100)
 
         request = httpx_mock.get_request()
@@ -307,7 +307,7 @@ class TestFetchAllActivities:
         }
         httpx_mock.add_response(json=mock_response)
 
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             result = fetch_all_activities(client, "test-group")
 
         assert len(result) == 2
@@ -326,7 +326,7 @@ class TestFetchAllActivities:
             "hasMore": False,
         })
 
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             result = fetch_all_activities(client, "test-group")
 
         assert len(result) == 3
@@ -343,7 +343,7 @@ class TestFetchActivityById:
             json=sample_api_activity,
         )
 
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             result = fetch_activity_by_id(client, "12345")
 
         assert result["_key"] == "12345"
@@ -353,7 +353,7 @@ class TestFetchActivityById:
         """Test fetching a nonexistent activity raises error."""
         httpx_mock.add_response(status_code=404)
 
-        with httpx.Client() as client, pytest.raises(httpx.HTTPStatusError):
+        with httpx2.Client() as client, pytest.raises(httpx2.HTTPStatusError):
             fetch_activity_by_id(client, "nonexistent")
 
 
@@ -547,7 +547,7 @@ class TestCreateActivity:
 
         payload = {"group": "test", "traits": {"type": "hobby"}}
 
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             result = create_activity(client, payload)
 
         assert result["_key"] == "new-activity-123"
@@ -562,7 +562,7 @@ class TestCreateActivity:
 
         payload = {"group": "test", "traits": {}}
 
-        with httpx.Client() as client, pytest.raises(httpx.HTTPStatusError):
+        with httpx2.Client() as client, pytest.raises(httpx2.HTTPStatusError):
             create_activity(client, payload)
 
 
@@ -581,7 +581,7 @@ class TestUpdateActivity:
 
         payload = {"group": "test", "traits": {"type": "hobby"}}
 
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             result = update_activity(client, activity_id, payload)
 
         assert result["_key"] == activity_id
@@ -598,7 +598,7 @@ class TestUpdateActivity:
 
         payload = {"group": "test", "traits": {}}
 
-        with httpx.Client() as client, pytest.raises(httpx.HTTPStatusError):
+        with httpx2.Client() as client, pytest.raises(httpx2.HTTPStatusError):
             update_activity(client, activity_id, payload)
 
     def test_update_not_found(self, httpx_mock: HTTPXMock):
@@ -613,7 +613,7 @@ class TestUpdateActivity:
 
         payload = {"group": "test", "traits": {"type": "hobby"}}
 
-        with httpx.Client() as client, pytest.raises(httpx.HTTPStatusError):
+        with httpx2.Client() as client, pytest.raises(httpx2.HTTPStatusError):
             update_activity(client, activity_id, payload)
 
 
@@ -653,7 +653,7 @@ class TestApplyPlan:
         )
 
         plan = plan_update(local, server_activity, "group123")
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             result = apply_plan(client, plan, server_activity, "group123")
 
         assert result["_key"] == activity_id
@@ -694,7 +694,7 @@ class TestApplyPlan:
         )
 
         plan = plan_update(local, server_activity, "group123")
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             apply_plan(client, plan, server_activity, "group123")
 
         request = httpx_mock.get_requests()[-1]
@@ -717,7 +717,7 @@ class TestUploadImage:
         image_path = tmp_path / "test.jpg"
         image_path.write_bytes(b"fake image data")
 
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             result = upload_image_for_course(client, mock_auth, image_path)
 
         assert result == "uploaded-image-123"
@@ -729,7 +729,7 @@ class TestUploadImage:
         image_path = tmp_path / "test.jpg"
         image_path.write_bytes(b"fake image data")
 
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             upload_image_for_course(client, mock_auth, image_path)
 
         request = httpx_mock.get_request()
@@ -778,7 +778,7 @@ class TestEndToEndDownload:
             "hasMore": False,
         })
 
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             # Fetch activities
             activities = fetch_all_activities(client, "test-group")
 
@@ -811,7 +811,7 @@ class TestEndToEndCreate:
         payload = build_payload(sample_yaml_course, mock_auth["group_id"], None)
 
         # Create activity
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             result = create_activity(client, payload)
 
         assert result["_key"] == "created-123"
@@ -940,7 +940,7 @@ class TestImageUploadErrorHandling:
         """Test that uploading a non-existent image raises FileNotFoundError."""
         nonexistent_path = tmp_path / "does_not_exist.jpg"
 
-        with httpx.Client() as client, pytest.raises(FileNotFoundError):
+        with httpx2.Client() as client, pytest.raises(FileNotFoundError):
             upload_image_for_course(client, mock_auth, nonexistent_path)
 
     def test_upload_http_error_raises_exception(
@@ -957,8 +957,8 @@ class TestImageUploadErrorHandling:
         image_path = tmp_path / "test.jpg"
         image_path.write_bytes(b"fake image data")
 
-        with httpx.Client() as client:
-            with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        with httpx2.Client() as client:
+            with pytest.raises(httpx2.HTTPStatusError) as exc_info:
                 upload_image_for_course(client, mock_auth, image_path)
 
             # Should provide useful error context
@@ -977,7 +977,7 @@ class TestImageUploadErrorHandling:
         image_path = tmp_path / "test.png"
         image_path.write_bytes(b"fake png data")
 
-        with httpx.Client() as client:
+        with httpx2.Client() as client:
             upload_image_for_course(client, mock_auth, image_path)
 
         request = httpx_mock.get_request()

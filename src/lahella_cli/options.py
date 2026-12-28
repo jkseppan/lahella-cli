@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import click
-import httpx
+import httpx2
 
 from . import __version__
 from .yaml_file import write_atomic
@@ -105,7 +105,7 @@ def _download() -> dict:
     headers = {
         "User-Agent": f"lahella-cli/{__version__} (+https://github.com/jkseppan/lahella-cli)"
     }
-    with httpx.Client(headers=headers, timeout=20) as client:
+    with httpx2.Client(headers=headers, timeout=20) as client:
         return client.get(METADATA_URL).raise_for_status().json()
 
 
@@ -132,7 +132,7 @@ def load_options(max_age: float = MAX_AGE) -> Options:
         return cached[0]
     try:
         options = _parse(_download())
-    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+    except (httpx2.HTTPError, ValueError, KeyError, TypeError) as e:
         if cached:
             days = max(0, int(cached[1] // 86400))
             print(

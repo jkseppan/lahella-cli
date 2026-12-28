@@ -6,7 +6,7 @@ import re
 import stat
 import time
 
-import httpx
+import httpx2
 import pytest
 from click.testing import CliRunner
 from ruamel.yaml import YAML
@@ -131,25 +131,25 @@ class FakeServer:
         self.requests.append((method, path, body))
         if path == "/api/v1/auth/token":
             self.expired = False
-            return httpx.Response(200, json={"status": "Success"},
+            return httpx2.Response(200, json={"status": "Success"},
                                   headers={"set-cookie": "AUTH_TOKEN=new; Path=/"})
         if self.expired:
-            return httpx.Response(401, json={})
+            return httpx2.Response(401, json={})
         if path == "/v1/files":
-            return httpx.Response(200, json={"_key": f"photo-{len(self.requests)}"})
+            return httpx2.Response(200, json={"_key": f"photo-{len(self.requests)}"})
         if path == "/v1/activities":
             if method == "GET":
-                return httpx.Response(200, json={"items": list(self.db.values())})
+                return httpx2.Response(200, json={"items": list(self.db.values())})
             key = str(100 + len(self.db))
             self.db[key] = {**json.loads(body), "_key": key, "_id": f"activities/{key}",
                             "_rev": "rev-0", "status": "draft"}
-            return httpx.Response(200, json=self.db[key])
+            return httpx2.Response(200, json=self.db[key])
         key = path.rsplit("/", 1)[1]
         if method == "PUT" and not self.ignore_updates:
             old = self.db[key]
             self.db[key] = {**json.loads(body), "_key": key, "_id": old["_id"],
                             "_rev": old["_rev"] + "+"}
-        response = httpx.Response(200, json=copy.deepcopy(self.db[key]))
+        response = httpx2.Response(200, json=copy.deepcopy(self.db[key]))
         if self.after_get and method == "GET":
             self.after_get(self)
         return response
@@ -166,9 +166,9 @@ def server(tmp_path, monkeypatch):
     monkeypatch.setattr(auth_helper, "AUTH_FILE", auth)
     monkeypatch.setattr(auth_helper, "AUTH_LOCK_FILE", tmp_path / "auth.yaml.lock")
     fake = FakeServer()
-    real = httpx.Client
+    real = httpx2.Client
     monkeypatch.setattr(
-        httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(fake), **kw)
+        httpx2, "Client", lambda **kw: real(transport=httpx2.MockTransport(fake), **kw)
     )
     return fake
 
@@ -659,7 +659,7 @@ def test_new_items_are_sent_and_checked_with_the_same_ids(server, events):
                                   {"items": [], "hasMore": True},
                                   {"status": "Failure", "message": "Out of order"}])
 def test_strange_answers_do_not_pass_for_a_backup(server, tmp_path, monkeypatch, body):
-    monkeypatch.setattr(FakeServer, "__call__", lambda _s, _r: httpx.Response(200, json=body))
+    monkeypatch.setattr(FakeServer, "__call__", lambda _s, _r: httpx2.Response(200, json=body))
     result = run("download", "--format", "json", "-o", "backup.json", ok=False)
     assert result.exit_code != 0
     assert "server" in result.output
@@ -673,7 +673,7 @@ def test_failure_in_body_is_an_error(server, events, monkeypatch):
 
     def failing(self, request):
         if request.method == "PUT":
-            return httpx.Response(200, json={"status": "Failure", "message": "Resource is locked"})
+            return httpx2.Response(200, json={"status": "Failure", "message": "Resource is locked"})
         return real_call(self, request)
 
     monkeypatch.setattr(FakeServer, "__call__", failing)
@@ -795,7 +795,7 @@ def test_lost_connection_during_create(server, new_events, monkeypatch):
 
     def failing(self, request):
         if request.method == "POST" and request.url.path == "/v1/activities":
-            raise httpx.ReadTimeout("timed out")
+            raise httpx2.ReadTimeout("timed out")
         return real_call(self, request)
 
     monkeypatch.setattr(FakeServer, "__call__", failing)

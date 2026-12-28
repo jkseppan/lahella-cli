@@ -10,18 +10,18 @@ import mimetypes
 import sys
 from pathlib import Path
 
-import httpx
+import httpx2
 
 
 BASE_URL = "https://hallinta.lahella.fi"
 
 
-def upload_image_for_course(session: httpx.Client, auth: dict, image_path: Path) -> str:
+def upload_image_for_course(session: httpx2.Client, auth: dict, image_path: Path) -> str:
     """Upload an image and return the file ID.
 
     Raises:
         FileNotFoundError: If image_path does not exist.
-        httpx.HTTPStatusError: If the upload fails.
+        httpx2.HTTPStatusError: If the upload fails.
     """
     if not image_path.exists():
         raise FileNotFoundError(f"Image not found: {image_path}")
@@ -49,7 +49,7 @@ class ServerRefusedError(Exception):
     """The server did not accept a request."""
 
 
-def _checked(response: httpx.Response, action: str) -> dict:
+def _checked(response: httpx2.Response, action: str) -> dict:
     """Return the response body, or raise if the server reports a problem.
 
     Like the website, also look for a failure reported in the body: the API
@@ -65,13 +65,13 @@ def _checked(response: httpx.Response, action: str) -> dict:
     return result
 
 
-def create_activity(session: httpx.Client, payload: dict) -> dict:
+def create_activity(session: httpx2.Client, payload: dict) -> dict:
     """Create the activity via API."""
     response = session.post(f"{BASE_URL}/v1/activities", json=payload)
     return _checked(response, "creating")
 
 
-def update_activity(session: httpx.Client, activity_id: str, payload: dict) -> dict:
+def update_activity(session: httpx2.Client, activity_id: str, payload: dict) -> dict:
     """Update an existing activity via API."""
     response = session.put(f"{BASE_URL}/v1/activities/{activity_id}", json=payload)
     return _checked(response, "updating")

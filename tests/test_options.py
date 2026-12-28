@@ -6,7 +6,7 @@ import os
 import time
 from datetime import date
 
-import httpx
+import httpx2
 import pytest
 from click.testing import CliRunner
 from conftest import METADATA
@@ -20,7 +20,7 @@ from lahella_cli.validate import SCHEMA
 
 
 def fail():
-    raise httpx.ConnectError("no network")
+    raise httpx2.ConnectError("no network")
 
 
 def make_older(path, days):
