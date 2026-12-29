@@ -1,8 +1,15 @@
 """Shared fixtures: no test may depend on Lähellä.fi or on the user's own files."""
 
-import pytest
+import copy
+import json
 
-from lahella_cli import options
+import httpx2
+import pytest
+from click.testing import CliRunner
+
+from lahella_cli import auth_helper, options
+from lahella_cli.cli import cli
+from lahella_cli.field_mapping import date_to_timestamp
 
 
 def _values(*codes):
@@ -37,3 +44,172 @@ def options_cache(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(options, "CACHE_FILE", path)
     monkeypatch.setattr(options, "_download", lambda: METADATA)
     return path
+
+
+def weekly_event(weekday=2, **recurrence):
+    return {
+        "start": date_to_timestamp("2027-01-12"),
+        "timeZone": "Europe/Helsinki",
+        "type": "4",
+        "recurrence": {
+            "period": "P1W",
+            "exclude": [],
+            "end": date_to_timestamp("2027-05-04"),
+            "daySpecificTimes": [
+                {"weekday": weekday, "startTime": "18:00", "endTime": "19:30"}
+            ],
+            **recurrence,
+        },
+    }
+
+
+def channel(id_, street, event, **fields):
+    address = {"postalCode": "00100", "city": "Helsinki", "country": "FI"}
+    return {
+        "id": id_,
+        "type": ["place"],
+        "accessibility": ["ac_unknow"],
+        "events": [event],
+        "externalPlaceIds": {"GoogleMaps": f"place-{id_}"},
+        "map": {"center": {"type": "Point", "coordinates": [24.9, 60.2]}, "zoom": 15},
+        "translations": {
+            "fi": {"summary": "", "address": {**address, "street": street, "state": "Uusimaa"}},
+            "sv": {"summary": "", "address": {**address, "state": "Nyland"}},
+        },
+        **fields,
+    }
+
+
+def activity(key, title, channels):
+    """An activity as the website might have saved it, unmapped fields included."""
+    return {
+        "_key": key,
+        "_id": f"activities/{key}",
+        "_rev": "rev-0",
+        "status": "published",
+        "approvedAt": 1700000000000,
+        "group": "G1",
+        "traits": {
+            "type": "hobby",
+            "theme": ["ht_urheilu"],
+            "format": ["hm_ryhmat"],
+            "locale": ["fi-FI"],
+            "demographic": ["ageGroup/range:18-29", "gender/gender"],
+            "pricing": ["free"],
+            "region": ["city/FI/Helsinki"],
+            "requiredLocales": ["fi", "sv"],
+            "photo": "photo-1",
+            "attachments": ["file-1"],
+            "visibility": {"end": 1900000000000},
+            "translations": {
+                "fi": {
+                    "name": title,
+                    "summary": "<p>Tiivistelmä</p>",
+                    "description": '<p>Katso <a href="https://old.example">sivut</a></p>',
+                },
+                "sv": {"name": f"{title} sv", "summary": "S", "description": "D"},
+            },
+            "contacts": [
+                {
+                    "id": "contact-1",
+                    "type": "email",
+                    "value": "info@example.com",
+                    "translations": {
+                        "fi": {"description": "Lisätietoja"},
+                        "en": {"description": "Details"},
+                        "sv": {"description": "Mera info"},
+                    },
+                }
+            ],
+            "channels": channels,
+        },
+    }
+
+
+class FakeServer:
+    """Keeps activities in memory; PUT replaces the whole document."""
+
+    def __init__(self):
+        simple = channel("c1", "Katu 1", weekly_event())
+        simple["events"].append(weekly_event(weekday=6))
+        self.db = {
+            "1": activity("1", "Alkeiskurssi", [simple]),
+            "2": activity("2", "Joka toinen viikko", [
+                channel("c2", "Katu 2", weekly_event(gap="P1W"), registrationPhone="+358 1")
+            ]),
+            "3": activity("3", "Kaksi paikkaa", [
+                channel("c3", "Katu 3", weekly_event(1), registrationRequired=True,
+                        registrationUrl="https://a.example"),
+                channel("c4", "Katu 4", weekly_event(5), registrationRequired=True,
+                        registrationUrl="https://b.example"),
+            ]),
+        }
+        self.requests = []
+        self.user_agents = set()
+        self.expired = False
+        self.ignore_updates = False
+        self.after_get = None
+
+    def __call__(self, request):
+        assert request.url.host == "hallinta.lahella.fi"
+        self.user_agents.add(request.headers["user-agent"])
+        body = request.read()
+        method, path = request.method, request.url.path
+        self.requests.append((method, path, body))
+        if path == "/api/v1/auth/token":
+            self.expired = False
+            return httpx2.Response(200, json={"status": "Success"},
+                                  headers={"set-cookie": "AUTH_TOKEN=new; Path=/"})
+        if self.expired:
+            return httpx2.Response(401, json={})
+        if path == "/v1/files":
+            return httpx2.Response(200, json={"_key": f"photo-{len(self.requests)}"})
+        if path == "/v1/activities":
+            if method == "GET":
+                return httpx2.Response(200, json={"items": list(self.db.values())})
+            key = str(100 + len(self.db))
+            self.db[key] = {**json.loads(body), "_key": key, "_id": f"activities/{key}",
+                            "_rev": "rev-0", "status": "draft"}
+            return httpx2.Response(200, json=self.db[key])
+        key = path.rsplit("/", 1)[1]
+        if method == "PUT" and not self.ignore_updates:
+            old = self.db[key]
+            self.db[key] = {**json.loads(body), "_key": key, "_id": old["_id"],
+                            "_rev": old["_rev"] + "+"}
+        response = httpx2.Response(200, json=copy.deepcopy(self.db[key]))
+        if self.after_get and method == "GET":
+            self.after_get(self)
+        return response
+
+    def writes(self):
+        return [r for r in self.requests if r[0] in ("PUT", "POST")]
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    auth = tmp_path / "auth.yaml"
+    auth.write_text("auth:\n  email: a@example.com\n  group_id: G1\n  cookies: AUTH_TOKEN=x\n")
+    monkeypatch.setattr(auth_helper, "AUTH_FILE", auth)
+    monkeypatch.setattr(auth_helper, "AUTH_LOCK_FILE", tmp_path / "auth.yaml.lock")
+    fake = FakeServer()
+    real = httpx2.Client
+    monkeypatch.setattr(
+        httpx2, "Client", lambda **kw: real(transport=httpx2.MockTransport(fake), **kw)
+    )
+    return fake
+
+
+def run(*args, ok=True, **kwargs):
+    result = CliRunner().invoke(cli, args, **kwargs)
+    if ok:
+        assert result.exit_code == 0, result.output
+    return result
+
+
+@pytest.fixture
+def events(server, tmp_path):
+    """events.yaml as downloaded; returns the path."""
+    run("download", "-o", "events.yaml")
+    server.requests.clear()
+    return tmp_path / "events.yaml"

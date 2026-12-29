@@ -10,6 +10,7 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq, merge_attrib
@@ -28,6 +29,18 @@ SCHEMA_URL = (
     "https://raw.githubusercontent.com/jkseppan/lahella-cli/"
     f"v{__version__}/src/lahella_cli/schema.json"
 )
+
+
+def ensure_anchors_dump(obj: Any) -> None:
+    """Keep the names of all anchors, even of those that are not used any more."""
+    if getattr(obj, "anchor", None) and obj.anchor.value:
+        obj.yaml_set_anchor(obj.anchor.value, always_dump=True)
+    if isinstance(obj, dict):
+        for value in obj.values():
+            ensure_anchors_dump(value)
+    elif isinstance(obj, list):
+        for item in obj:
+            ensure_anchors_dump(item)
 
 
 class TemplateMatcher:
@@ -60,19 +73,8 @@ class TemplateMatcher:
         if self._template_defaults is None:
             return CommentedMap()
         # Ensure all anchors are set to always_dump for output
-        self._ensure_anchors_dump(self._template_defaults)
+        ensure_anchors_dump(self._template_defaults)
         return self._template_defaults
-
-    def _ensure_anchors_dump(self, obj) -> None:
-        """Recursively ensure all anchors have always_dump=True."""
-        if hasattr(obj, 'anchor') and obj.anchor and obj.anchor.value:
-            obj.yaml_set_anchor(obj.anchor.value, always_dump=True)
-        if isinstance(obj, dict):
-            for value in obj.values():
-                self._ensure_anchors_dump(value)
-        elif isinstance(obj, list):
-            for item in obj:
-                self._ensure_anchors_dump(item)
 
     def _get_anchor_name(self, obj) -> str | None:
         """Get the anchor name from a ruamel.yaml object if it has one."""

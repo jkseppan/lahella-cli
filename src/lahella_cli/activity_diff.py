@@ -85,7 +85,7 @@ def _build_default_values() -> dict[str, Any]:
 DEFAULT_VALUES = _build_default_values()
 
 
-def _compare_values(
+def values_equal(
     path: str, local_val: Any, server_val: Any
 ) -> bool:
     """
@@ -232,7 +232,7 @@ def diff_activities(
         if local_val is None and _is_server_generated_field(path):
             continue
 
-        if not _compare_values(path, local_val, server_val):
+        if not values_equal(path, local_val, server_val):
             diffs.append(FieldDiff(
                 path=path,
                 local_value=local_val,
@@ -264,8 +264,6 @@ SHORT_VALUE_THRESHOLD = 60
 # 6 spaces, so keep the wrap width comfortably under ~100 total columns.
 _DIFF_WRAP_WIDTH = 94
 
-_DEL_TOKEN_RE = re.compile(r"\[-(.*?)-\]")
-_INS_TOKEN_RE = re.compile(r"\{\+(.*?)\+\}")
 
 
 def _should_use_color(color: bool | None) -> bool:
@@ -284,7 +282,9 @@ def _colorize(text: str, code: str, enabled: bool) -> str:
     return f"{code}{text}{_RESET}"
 
 
-def format_diffs(diffs: list[FieldDiff], color: bool | None = None) -> str:
+def format_diffs(
+    diffs: list[FieldDiff], color: bool | None = None, *, to_local: bool = False
+) -> str:
     """
     Format a list of diffs for display to users.
 
@@ -293,75 +293,80 @@ def format_diffs(diffs: list[FieldDiff], color: bool | None = None) -> str:
         color: True/False force colorized output on/off. None (default)
             auto-detects based on sys.stdout.isatty() (and respects the
             NO_COLOR environment variable).
+        to_local: Show how the local values would change to those of the
+            server (as in pull), instead of the other way round (as in sync).
 
-    Returns a human-readable string showing what changed. Applying the diff
-    (e.g. via --apply) pushes the "local" values to the server, so "local"
-    is what the activity will become and "server" is what it currently is.
+    Returns a human-readable string showing what changes.
     """
     if not diffs:
         return "No changes detected."
 
     enabled = _should_use_color(color)
     lines = []
+    labels = ("local", "server") if to_local else ("server", "local")
     for diff in diffs:
         path_str = _colorize(diff.path, _BOLD + _CYAN, enabled)
-        if diff.server_value is None:
+        old, new = diff.server_value, diff.local_value
+        if to_local:
+            old, new = new, old
+        if old is None:
             marker = _colorize("+", _GREEN, enabled)
-            value = _colorize(_format_value(diff.local_value), _GREEN, enabled)
+            value = _colorize(_format_value(new), _GREEN, enabled)
             lines.append(f"  {marker} {path_str}: {value}")
-        elif diff.local_value is None:
+        elif new is None:
             marker = _colorize("-", _RED, enabled)
-            value = _colorize(_format_value(diff.server_value), _RED, enabled)
+            value = _colorize(_format_value(old), _RED, enabled)
             lines.append(f"  {marker} {path_str}: {value}")
         else:
             marker = _colorize("~", _CYAN, enabled)
             lines.append(f"  {marker} {path_str}:")
-            lines.extend(_format_changed_value(diff.local_value, diff.server_value, enabled))
+            lines.extend(_format_changed_value(old, new, labels, enabled))
 
     return "\n".join(lines)
 
 
-def _format_changed_value(local_value: Any, server_value: Any, enabled: bool) -> list[str]:
+def _format_changed_value(
+    old: Any, new: Any, labels: tuple[str, str], enabled: bool
+) -> list[str]:
     """Render the body of a '~' (changed) diff entry, choosing the best display form."""
     if (
-        isinstance(local_value, str)
-        and isinstance(server_value, str)
-        and (len(local_value) > SHORT_VALUE_THRESHOLD or len(server_value) > SHORT_VALUE_THRESHOLD)
+        isinstance(old, str)
+        and isinstance(new, str)
+        and (len(old) > SHORT_VALUE_THRESHOLD or len(new) > SHORT_VALUE_THRESHOLD)
     ):
-        return _format_text_diff(server_value, local_value, enabled)
+        return _format_text_diff(old, new, enabled)
 
-    if isinstance(local_value, list) and isinstance(server_value, list):
-        list_diff = _format_list_diff(local_value, server_value, enabled)
+    if isinstance(old, list) and isinstance(new, list):
+        list_diff = _format_list_diff(old, new, enabled)
         if list_diff is not None:
             return list_diff
 
-    server_str = _colorize(_format_value(server_value), _RED, enabled)
-    local_str = _colorize(_format_value(local_value), _GREEN, enabled)
+    width = max(map(len, labels)) + 1
     return [
-        f"      server: {server_str}",
-        f"      local:  {local_str}",
+        f"      {label + ':':{width}} {_colorize(_format_value(value), color, enabled)}"
+        for label, value, color in zip(labels, (old, new), (_RED, _GREEN), strict=True)
     ]
 
 
 def _format_list_diff(
-    local_value: list, server_value: list, enabled: bool
+    old: list, new: list, enabled: bool
 ) -> list[str] | None:
     """
     Render list diffs as one-per-line added/removed entries (set difference).
 
     Returns None if the list items aren't hashable (falls back to the
-    compact server/local form) or if there's no actual set difference to show
+    compact two-line form) or if there's no actual set difference to show
     (e.g. only ordering differs, in which case the caller shouldn't have
     treated this as a diff, but we defensively fall back anyway).
     """
     try:
-        local_set = set(local_value)
-        server_set = set(server_value)
+        new_set = set(new)
+        old_set = set(old)
     except TypeError:
         return None
 
-    removed = [v for v in server_value if v not in local_set]
-    added = [v for v in local_value if v not in server_set]
+    removed = [v for v in old if v not in new_set]
+    added = [v for v in new if v not in old_set]
 
     if not removed and not added:
         return None
@@ -376,42 +381,100 @@ def _format_list_diff(
     return lines
 
 
-def _format_text_diff(server_text: str, local_text: str, enabled: bool) -> list[str]:
+# Unchanged stretches shorter than this are shown as part of the change around them.
+_MIN_COMMON_WORDS = 3
+# Replacements longer than this put the old and new text on separate lines.
+_LONG_CHANGE_WORDS = 8
+
+_DEL, _INS, _END_DEL, _END_INS = "\x01", "\x02", "\x03", "\x04"
+_MARKS = {_DEL: "[-", _INS: "{+", _END_DEL: "-]", _END_INS: "+}"}
+
+
+def without_direction(html: str) -> str:
+    """Drop the dir="ltr" that the website's editor adds to everything."""
+    return re.sub(r'(<\w+(?:\s[^<>]*?)?)\s+dir="ltr"(?=[\s>])', r"\1", html)
+
+
+def _text_tokens(text: str) -> list[str]:
     """
-    Render a word-level inline diff between two long text values.
+    Split a text into words and HTML tags, each with the space that follows it.
 
-    Deletions (present on server, removed locally) are shown as [-word-] in
-    red; insertions (new in local) are shown as {+word+} in green. The result
-    is soft-wrapped to a readable width.
+    Leaves out the editor's dir="ltr", which makes no difference to a reader.
+    Paragraphs and list items end with a line break.
     """
-    server_words = server_text.split()
-    local_words = local_text.split()
+    text = re.sub(r"\s+", " ", without_direction(text))
+    text = re.sub(r"(</(?:p|li|ul|ol|h\d)>|<(?:ul|ol)>|<br ?/?>)\s*(?!</li>|$)", r"\1\n", text)
+    return re.findall(r"<[^>]*>\s*|[^\s<]+\s*|<", text)
 
-    matcher = difflib.SequenceMatcher(None, server_words, local_words)
-    tokens: list[str] = []
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            tokens.extend(server_words[i1:i2])
-            continue
-        if tag in ("delete", "replace"):
-            tokens.extend(f"[-{word}-]" for word in server_words[i1:i2])
-        if tag in ("insert", "replace"):
-            tokens.extend(f"{{+{word}+}}" for word in local_words[j1:j2])
 
-    joined = " ".join(tokens)
-    wrapped_lines = textwrap.wrap(joined, width=_DIFF_WRAP_WIDTH) or [""]
+def _is_word(token: str) -> bool:
+    return not token.startswith("<")
 
-    result = []
-    for line in wrapped_lines:
-        if enabled:
-            line = _DEL_TOKEN_RE.sub(
-                lambda m: _colorize(f"[-{m.group(1)}-]", _RED, True), line
-            )
-            line = _INS_TOKEN_RE.sub(
-                lambda m: _colorize(f"{{+{m.group(1)}+}}", _GREEN, True), line
-            )
-        result.append(f"      {line}")
+
+def _changes(old: list[str], new: list[str]) -> list[tuple[list[str], list[str], bool]]:
+    """Align two texts into (old, new, is_changed) stretches, without tiny common ones."""
+    matcher = difflib.SequenceMatcher(
+        None, [t.strip() for t in old], [t.strip() for t in new], autojunk=False
+    )
+    result: list[tuple[list[str], list[str], bool]] = []
+    opcodes = matcher.get_opcodes()
+    for n, (tag, i1, i2, j1, j2) in enumerate(opcodes):
+        words = sum(map(_is_word, old[i1:i2]))
+        between_changes = 0 < n < len(opcodes) - 1
+        changed = tag != "equal" or (between_changes and words < _MIN_COMMON_WORDS)
+        if result and changed and result[-1][2]:
+            result[-1][0].extend(old[i1:i2])
+            result[-1][1].extend(new[j1:j2])
+        else:
+            result.append((old[i1:i2], new[j1:j2], changed))
     return result
+
+
+def _format_text_diff(old_text: str, new_text: str, enabled: bool) -> list[str]:
+    """
+    Render an inline diff between two long text values.
+
+    Deletions are shown as [-old words-] in red, insertions as {+new words+}
+    in green. The result is soft-wrapped to a readable width.
+    """
+    old, new = _text_tokens(old_text), _text_tokens(new_text)
+    if [t.strip() for t in old] == [t.strip() for t in new]:
+        old, new = [old_text], [new_text]  # it is the markup that differs
+
+    text = ""
+    for before, after, changed in _changes(old, new):
+        if not changed:
+            text += "".join(after)
+            continue
+        is_long = max(len(before), len(after)) > _LONG_CHANGE_WORDS and before and after
+        if is_long and text and not text.endswith("\n"):
+            text += "\n"
+        for tokens, start, end in ((before, _DEL, _END_DEL), (after, _INS, _END_INS)):
+            part = "".join(tokens)
+            if not part:
+                continue
+            body = part.rstrip()
+            text += start + body + end
+            text += "\n" if is_long else (part[len(body):] or (" " if tokens is before else ""))
+
+    lines = []
+    color = ""
+    for paragraph in text.splitlines():
+        for wrapped in textwrap.wrap(
+            paragraph, width=_DIFF_WRAP_WIDTH, break_long_words=False, break_on_hyphens=False
+        ):
+            line = color
+            for char in wrapped:
+                if char in (_DEL, _INS):
+                    color = (_RED if char == _DEL else _GREEN) if enabled else ""
+                    line += color + _MARKS[char]
+                elif char in (_END_DEL, _END_INS):
+                    line += _MARKS[char] + (_RESET if enabled else "")
+                    color = ""
+                else:
+                    line += char
+            lines.append(f"      {line}{_RESET if color else ''}")
+    return lines
 
 
 def _format_value(value: Any) -> str:

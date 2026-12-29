@@ -53,7 +53,11 @@ def load_round_trip(path: Path) -> tuple[RoundTripYAML, Any]:
 
     Returns a YAML instance set up with the file's own quoting and indentation.
     """
-    text = path.read_text(encoding="utf-8")
+    return parse_round_trip(path.read_text(encoding="utf-8"))
+
+
+def parse_round_trip(text: str) -> tuple[RoundTripYAML, Any]:
+    """Like load_round_trip, for a text that has been read already."""
     yaml = RoundTripYAML()
     yaml.text = text
     yaml.preserve_quotes = True
@@ -71,3 +75,10 @@ def save_round_trip(yaml: RoundTripYAML, data: Any, path: Path, *, private: bool
     text = dump_to_string(yaml, data)
     write_atomic(path, text, private=private)
     yaml.text = text
+
+
+def replace_text(path: Path, old: str, new: str) -> None:
+    """Save a new version of a text, or raise OSError if the file is not the old one."""
+    if path.read_text(encoding="utf-8") != old:
+        raise OSError(f"{path} was edited in the meantime")
+    write_atomic(path, new)

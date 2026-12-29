@@ -43,12 +43,12 @@ class Report:
     warnings: list[str] = field(default_factory=list)
 
 
-def _plain(value: Any) -> Any:
+def plain(value: Any) -> Any:
     """Turn ruamel's containers (including merge keys) into plain ones."""
     if isinstance(value, dict):
-        return {str(k): _plain(v) for k, v in value.items()}
+        return {str(k): plain(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_plain(v) for v in value]
+        return [plain(v) for v in value]
     return value
 
 
@@ -289,7 +289,7 @@ def validate_event(event: dict, options: Options | None = None) -> Report:
 
     Without options, themes and other codes only need to look right.
     """
-    event = _plain(event)
+    event = plain(event)
     report = Report()
     malformed = set()
     found = _event_validator(options).iter_errors(event)

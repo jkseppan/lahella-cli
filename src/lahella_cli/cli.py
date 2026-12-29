@@ -36,6 +36,7 @@ from .example import example_events
 from .field_mapping import LOCALES, normalize_text
 from .images import PendingImage, pending_image
 from .options import NAMES, Options, OptionsUnavailableError, load_options
+from .pull import differences, pull_event
 from .sync_activities import (
     ChangedMeanwhileError,
     apply_plan,
@@ -49,6 +50,7 @@ from .yaml_file import (
     RoundTripYAML,
     dump_to_string,
     load_round_trip,
+    replace_text,
     save_round_trip,
     write_atomic,
 )
@@ -314,7 +316,7 @@ def cli() -> None:
 
 @cli.command()
 def init() -> None:
-    """Scaffold a working directory: auth.yaml plus an example.yaml to start from."""
+    """Set up a folder with auth.yaml and an example.yaml."""
     if AUTH_FILE.exists():
         raise click.ClickException(
             f"{AUTH_FILE} already exists; refusing to overwrite it."
@@ -365,7 +367,7 @@ def init() -> None:
 
 @cli.command()
 def login() -> None:
-    """Log in via a headless browser and save auth cookies to auth.yaml."""
+    """Log in with a headless browser and save the cookies."""
     from . import login as login_module  # imports Playwright, which is slow
 
     if not AUTH_FILE.exists():
@@ -518,7 +520,7 @@ def _fresh_options() -> Options:
 @click.argument("kind", type=click.Choice(list(NAMES)), required=False)
 @click.option("--search", metavar="TEXT", help="Show only codes or labels with this text.")
 def options_cmd(kind: str | None, search: str | None) -> None:
-    """List the codes that Lähellä.fi offers for themes, regions and so on.
+    """List the codes for themes, regions and so on.
 
     They come from the public API of Lähellä.fi. The labels are in Finnish.
     """
@@ -544,7 +546,9 @@ def options_cmd(kind: str | None, search: str | None) -> None:
     "-o", "--output", type=click.Path(dir_okay=False, path_type=Path), help="File to write."
 )
 def schema_cmd(output: Path | None) -> None:
-    """Write a JSON schema with all the current codes, for completion in an editor.
+    """Write a JSON schema for completion in an editor.
+
+    It includes all the codes that Lähellä.fi offers at the moment.
 
     To use it, start the events file with
     `# yaml-language-server: $schema=FILE`.
@@ -670,14 +674,15 @@ def sync(
     apply_: bool,
     yes: bool,
 ) -> None:
-    """Show how local events differ from the server, and optionally apply them.
+    """Compare local events with the server and send changes.
 
     With no SELECTOR, every event that has a _key is compared. Applying a diff
     pushes your LOCAL values up to the server. The diff lists everything that
     would change; whatever else the server has is left as it is.
 
     Note that a difference may also come from an edit made on the website.
-    Applying then undoes that edit, so read the diff first.
+    Applying then undoes that edit, so read the diff first. To copy the edit
+    to your file instead, use `lahella pull`.
 
     Exit status: 0 = no differences or all applied, 1 = differences not
     applied, 2 = errors.
@@ -800,11 +805,99 @@ def sync(
             n_applied += 1
             click.echo("Applied and checked.")
 
+    if n_diffs and not apply_:
+        click.echo(
+            "\nTo send your version to the server, use `lahella sync --apply`. "
+            f"To copy the server's version to {file_}, use `lahella pull`.",
+            err=True,
+        )
     report_surprises(unchanged)
     if not selector:
         _report_unmatched(session, group_id, events)
 
     _exit(ctx, sync_exit_code(n_diffs, n_applied, had_errors))
+
+
+@cli.command()
+@click.argument("selector", required=False)
+@click.option(
+    "--file", "file_",
+    type=click.Path(path_type=Path),
+    default=EVENTS_FILE,
+    show_default=True,
+    help="Local events YAML file.",
+)
+@click.option("--yes", is_flag=True, help="Skip per-item confirmation.")
+@click.pass_context
+def pull(ctx: click.Context, selector: str | None, file_: Path, yes: bool) -> None:
+    """Copy edits made on the website to your events file.
+
+    With no SELECTOR, every event that has a _key is compared. Only the fields
+    that differ are written; the rest of the file stays as it is. An event that
+    shares a changed text with others through an anchor gets its own copy.
+
+    This replaces your LOCAL values, also those that you have edited but not
+    sent yet, so read the diff first. Nothing is sent to the server.
+
+    Exit status: 0 = no differences or all copied, 1 = differences not
+    copied, 2 = errors.
+    """
+    yaml, _config, events = _load_events_config(file_)
+    selected = [resolve_event(events, selector)] if selector else [e for e in events if own_key(e)]
+    if not selected:
+        click.echo("No local events have a _key yet. Nothing to compare.")
+        _exit(ctx, 0)
+    if not own_key(selected[0]):
+        raise click.ClickException(
+            f"'{_display_title(selected[0])}' has no _key, so it has no counterpart on the server."
+        )
+
+    group_id = load_auth_config()["group_id"]
+    session = get_authenticated_session(auto_refresh=True)
+    text = yaml.text or ""
+    n_diffs = 0
+    n_copied = 0
+    had_errors = False
+
+    for event in selected:
+        title = _display_title(event)
+        index = next(i for i, e in enumerate(events) if e is event)
+        try:
+            activity = fetch_own_activity(session, str(own_key(event)), group_id)
+            diffs = differences(event, activity, group_id)
+            if not diffs:
+                click.echo(f"{title}: no changes")
+                continue
+            new_text = pull_event(text, index, activity, group_id)
+        except Exception as e:  # report and continue
+            click.echo(f"{title}: error - {e}", err=True)
+            had_errors = True
+            continue
+
+        n_diffs += 1
+        click.echo(f"\n{title}: {len(diffs)} change(s) (server → local)")
+        click.echo(format_diffs(diffs, to_local=True))
+        report_surprises([activity])
+        if is_open_on_website(activity):
+            click.echo(
+                f"{title}: warning: this seems to be open on the website, which saves by "
+                "itself, so the texts may be unfinished.",
+                err=True,
+            )
+        if not yes and not click.confirm(f"Copy these to '{title}' in {file_}?"):
+            click.echo("Skipped.")
+            continue
+        try:
+            replace_text(file_, text, new_text)
+        except OSError as e:
+            raise click.ClickException(f"Not saved: {e}. Run pull again.") from e
+        text = new_text
+        n_copied += 1
+        click.echo(f"Saved in {file_}.")
+
+    if not selector:
+        _report_unmatched(session, group_id, events)
+    _exit(ctx, sync_exit_code(n_diffs, n_copied, had_errors))
 
 
 def _report_unmatched(session: httpx2.Client, group_id: str, events: list[dict]) -> None:
