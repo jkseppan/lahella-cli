@@ -49,7 +49,7 @@ class ServerRefusedError(Exception):
     """The server did not accept a request."""
 
 
-def _checked(response: httpx2.Response, action: str) -> dict:
+def checked(response: httpx2.Response, action: str) -> dict:
     """Return the response body, or raise if the server reports a problem.
 
     Like the website, also look for a failure reported in the body: the API
@@ -68,10 +68,10 @@ def _checked(response: httpx2.Response, action: str) -> dict:
 def create_activity(session: httpx2.Client, payload: dict) -> dict:
     """Create the activity via API."""
     response = session.post(f"{BASE_URL}/v1/activities", json=payload)
-    return _checked(response, "creating")
+    return checked(response, "creating")
 
 
 def update_activity(session: httpx2.Client, activity_id: str, payload: dict) -> dict:
     """Update an existing activity via API."""
     response = session.put(f"{BASE_URL}/v1/activities/{activity_id}", json=payload)
-    return _checked(response, "updating")
+    return checked(response, "updating")

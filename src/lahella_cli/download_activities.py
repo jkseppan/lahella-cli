@@ -8,7 +8,7 @@ subcommands.
 
 import re
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +20,13 @@ from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 from . import __version__
 from .auth_helper import BASE_URL
 from .activity_diff import diff_activities
-from .field_mapping import LOCALES, Transformer, html_texts_equal
+from .field_mapping import (
+    LOCALES,
+    Transformer,
+    get_nested,
+    html_texts_equal,
+    timestamp_to_date,
+)
 from .update_payload import hidden_content, unknown_fields
 from .yaml_file import dump_to_string
 
@@ -444,6 +450,21 @@ def get_activity_status(activity: dict) -> str:
         return "unknown"
 
 
+def last_date(activity: dict) -> date | None:
+    """The date of the last session at any place, or None if it is not known."""
+    days = []
+    for channel in get_nested(activity, "traits.channels", []):
+        for event in channel.get("events") or []:
+            ends = [event.get("end"), (event.get("recurrence") or {}).get("end")]
+            if (event.get("recurrence") or {}).get("daySpecificTimes"):
+                ends = ends[1:]  # the other one is not used in weekly activities
+            known = [timestamp_to_date(end) for end in ends if end]
+            if not known:
+                return None
+            days.append(max(known))
+    return date.fromisoformat(max(days)) if days else None
+
+
 def list_activities(activities: list) -> None:
     """Print a summary list of activities."""
     print(f"Found {len(activities)} activities:\n")
@@ -455,7 +476,9 @@ def list_activities(activities: list) -> None:
         name = next(
             (n for loc in LOCALES if (n := translations.get(loc, {}).get("name"))), "Untitled"
         )
-        print(f"  {i}. [{key}] {name} ({status})")
+        last = last_date(activity)
+        ended = f", ended {last}" if last and last < date.today() else ""
+        print(f"  {i}. [{key}] {name} ({status}{ended})")
 
 
 def set_merge_key(target: CommentedMap, source: CommentedMap, position: int = 0) -> None:

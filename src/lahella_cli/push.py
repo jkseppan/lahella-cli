@@ -44,21 +44,28 @@ def _revision(activity: dict) -> object:
     }
 
 
+def check_unchanged(session: httpx2.Client, activity: dict, group_id: str) -> None:
+    """
+    Raise ChangedMeanwhileError if an activity is not what it was when fetched.
+
+    The API has no conditional updates, so call this as late as possible.
+    """
+    latest = fetch_own_activity(session, activity["_key"], group_id)
+    newly_opened = is_open_on_website(latest) and not is_open_on_website(activity)
+    if newly_opened or _revision(latest) != _revision(activity):
+        raise ChangedMeanwhileError
+
+
 def apply_plan(
     session: httpx2.Client, plan: UpdatePlan, server_activity: dict, group_id: str
 ) -> dict:
     """
     Send exactly the payload in the plan, unless the activity has changed.
 
-    The API has no conditional updates, so the check happens as late as
-    possible: call this only after everything else, such as uploads, is done.
+    Call this only after everything else, such as uploads, is done.
     """
-    activity_id = server_activity["_key"]
-    latest = fetch_own_activity(session, activity_id, group_id)
-    newly_opened = is_open_on_website(latest) and not is_open_on_website(server_activity)
-    if newly_opened or _revision(latest) != _revision(server_activity):
-        raise ChangedMeanwhileError
-    return update_activity(session, activity_id, plan.payload)
+    check_unchanged(session, server_activity, group_id)
+    return update_activity(session, server_activity["_key"], plan.payload)
 
 
 def check_result(

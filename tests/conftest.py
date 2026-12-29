@@ -148,6 +148,7 @@ class FakeServer:
         self.user_agents = set()
         self.expired = False
         self.ignore_updates = False
+        self.ignore_deletes = False
         self.after_get = None
 
     def __call__(self, request):
@@ -172,6 +173,11 @@ class FakeServer:
                             "_rev": "rev-0", "status": "draft"}
             return httpx2.Response(200, json=self.db[key])
         key = path.rsplit("/", 1)[1]
+        if key not in self.db:
+            return httpx2.Response(404, json={"status": "Failure", "message": "Not found"})
+        if method == "DELETE":
+            activity = self.db[key] if self.ignore_deletes else self.db.pop(key)
+            return httpx2.Response(200, json=activity)
         if method == "PUT" and not self.ignore_updates:
             old = self.db[key]
             self.db[key] = {**json.loads(body), "_key": key, "_id": old["_id"],
@@ -182,7 +188,7 @@ class FakeServer:
         return response
 
     def writes(self):
-        return [r for r in self.requests if r[0] in ("PUT", "POST")]
+        return [r for r in self.requests if r[0] in ("PUT", "POST", "DELETE")]
 
 
 @pytest.fixture

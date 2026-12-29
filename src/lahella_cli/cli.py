@@ -2,10 +2,11 @@
 """Unified ``lahella`` command-line interface.
 
 A single click group with subcommands (init, login, auth, list, download,
-create, push, pull) replacing the old collection of ``lahella-*`` scripts.
+create, push, pull, delete) replacing the old collection of ``lahella-*`` scripts.
 """
 
 import json
+import re
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -24,11 +25,14 @@ from .create_course import (
     create_activity,
     upload_image_for_course,
 )
+from .delete import delete_activity, has_ended, save_copy, unpublish_activity
 from .download_activities import (
     build_yaml_document,
     convert_activity_to_yaml_schema,
     fetch_activity_by_id,
     fetch_all_activities,
+    get_activity_status,
+    last_date,
     list_activities,
     report_surprises,
 )
@@ -44,7 +48,7 @@ from .push import (
     fetch_own_activity,
     is_open_on_website,
 )
-from .update_payload import build_payload, plan_update
+from .update_payload import build_payload, plan_update, problems_after_sending
 from .validate import SCHEMA, check_document, describe_schedule, new_problems, validate_event
 from .yaml_file import (
     RoundTripYAML,
@@ -59,6 +63,7 @@ AUTH_FILE = Path("auth.yaml")
 EVENTS_FILE = Path("events.yaml")
 
 EXAMPLE_FILE = Path("example.yaml")
+DELETED_FOLDER = Path("deleted")
 
 
 # ---------------------------------------------------------------------------
@@ -150,10 +155,10 @@ def resolve_event(events: list[dict], selector: str) -> dict:
 
 
 def exit_code(n_diffs: int, n_sent: int, had_errors: bool) -> int:
-    """Compute the exit code of push and pull.
+    """Compute the exit code of push, pull and delete.
 
-    0 = no differences, or all sent or copied.
-    1 = differences found but not (all) sent or copied.
+    0 = no differences, or all dealt with.
+    1 = differences found but not (all) dealt with.
     2 = errors occurred.
     """
     if had_errors:
@@ -891,6 +896,138 @@ def pull(ctx: click.Context, selector: str | None, file_: Path, yes: bool) -> No
     if not selector:
         _report_unmatched(session, group_id, events)
     _exit(ctx, exit_code(n_diffs, n_copied, had_errors))
+
+
+@cli.command()
+@click.argument("keys", metavar="[KEY]...", nargs=-1)
+@click.option("--ended", is_flag=True, help="Go through all activities whose dates have passed.")
+@click.option("--unpublish", is_flag=True, help="Turn them into drafts instead of deleting.")
+@click.option(
+    "--file", "file_",
+    type=click.Path(path_type=Path),
+    default=EVENTS_FILE,
+    show_default=True,
+    help="Local events YAML file; activities in it are left alone.",
+)
+@click.pass_context
+def delete(
+    ctx: click.Context, keys: tuple[str, ...], ended: bool, unpublish: bool, file_: Path
+) -> None:
+    """Delete activities from the server.
+
+    KEY is the number that `lahella list` shows in brackets. Each activity is
+    shown first, and nothing happens to it without your confirmation.
+
+    Deleting cannot be undone. A copy of everything that the server had is
+    saved in the folder "deleted", but an activity created again from it gets
+    a new key and address. With --unpublish the activity stays on the server
+    as a draft, which you can edit and publish again.
+
+    Exit status: 0 = all done or nothing to do, 1 = some were skipped,
+    2 = errors.
+    """
+    if bool(keys) == ended:
+        raise click.UsageError("Give either the keys of activities or --ended.")
+    for key in keys:
+        if not re.fullmatch(r"[0-9]+", key):
+            raise click.UsageError(f"{key!r} is not a key; `lahella list` shows them.")
+
+    local: set[str | None] = set()
+    if file_.exists() or file_ != EVENTS_FILE:
+        local = {own_key(event) for event in _load_events_config(file_)[2]}
+    else:
+        click.echo(
+            f"Note: there is no {file_} here, so this cannot tell which activities you "
+            "still have in a file. Use --file to name it.",
+            err=True,
+        )
+
+    group_id = load_auth_config()["group_id"]
+    session = get_authenticated_session(auto_refresh=True)
+    if ended:
+        activities = _fetch(fetch_all_activities, session, group_id)
+        keys = tuple(
+            str(a["_key"])
+            for a in activities
+            if has_ended(a, date.today()) and not (unpublish and a.get("status") != "published")
+        )
+        if not keys:
+            click.echo("There is nothing that has ended.")
+
+    n_done = 0
+    had_errors = False
+    deleted: dict[str, str] = {}
+    keys = tuple(dict.fromkeys(keys))
+    for key in keys:
+        if key in local:
+            click.echo(f"{key}: left alone, because it is in {file_}.", err=True)
+            had_errors = had_errors or not ended
+            n_done += ended
+            continue
+        try:
+            activity = fetch_own_activity(session, key, group_id)
+        except Exception as e:  # report and continue
+            click.echo(f"{key}: error - {e}", err=True)
+            had_errors = True
+            continue
+
+        title = _display_title(_titles_only(activity))
+        status = get_activity_status(activity)
+        click.echo(f"\n{title} [{key}]")
+        click.echo(f"  {status}, last date {last_date(activity) or 'unknown'}")
+        if unpublish and status != "published":
+            click.echo("  It is not published, so there is nothing to do.")
+            n_done += 1
+            continue
+        if is_open_on_website(activity):
+            click.echo("  warning: this seems to be open on the website", err=True)
+        if not click.confirm("Unpublish this?" if unpublish else "Delete this for good?"):
+            click.echo("Skipped.")
+            continue
+
+        try:
+            if unpublish:
+                sent = unpublish_activity(session, activity, group_id)
+                after = fetch_own_activity(session, key, group_id)
+                problems = problems_after_sending(sent, after, activity)
+                if after.get("status") != "draft":
+                    problems.append(f"the status is {after.get('status')}, not draft")
+                if problems:
+                    _show_differences(problems)
+                    had_errors = True
+                    continue
+                click.echo("Unpublished and checked.")
+            else:
+                click.echo(f"Saved a copy in {save_copy(activity, DELETED_FOLDER)}.")
+                delete_activity(session, activity, group_id)
+                deleted[key] = title
+        except ChangedMeanwhileError:
+            click.echo(
+                f"{title}: left alone; it was edited or opened on the website in the meantime.",
+                err=True,
+            )
+            had_errors = True
+            continue
+        except Exception as e:  # report and continue
+            click.echo(
+                f"{title}: error - {e}\nCheck with `lahella list` what became of it.", err=True
+            )
+            had_errors = True
+            continue
+        n_done += 1
+
+    if deleted:
+        left = {
+            str(a["_key"])
+            for a in _fetch(fetch_all_activities, session, group_id)
+            if not a.get("deleted")
+        }
+        for key in deleted.keys() & left:
+            click.echo(f"{deleted[key]} [{key}]: still on the server!", err=True)
+            had_errors = True
+        click.echo(f"\nDeleted and checked: {len(deleted.keys() - left)}")
+
+    _exit(ctx, exit_code(len(keys), n_done, had_errors))
 
 
 def _report_unmatched(session: httpx2.Client, group_id: str, events: list[dict]) -> None:
