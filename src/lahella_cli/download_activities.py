@@ -534,14 +534,14 @@ def report_surprises(activities: list) -> None:
         if notes:
             print(
                 f"Note: {activity.get('_key')} has {'; '.join(notes)}. "
-                "Not in the YAML. Kept when you sync, unless you remove the place "
+                "Not in the YAML. Kept when you push, unless you remove the place "
                 "or change the type of schedule.",
                 file=sys.stderr,
             )
     if unknown:
         print(
             "Note: the server sent fields that this version does not know; "
-            "Lähellä.fi may have changed its data model. They are kept when you sync:",
+            "Lähellä.fi may have changed its data model. They are kept when you push:",
             file=sys.stderr,
         )
         for name, count in sorted(unknown.items()):

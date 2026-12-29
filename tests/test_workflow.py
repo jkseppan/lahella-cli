@@ -33,9 +33,20 @@ def without_rev(activity):
 
 
 def test_unedited_download_changes_nothing(server, events):
-    result = run("sync", "--apply", "--yes")
+    result = run("push", "--yes")
     assert result.output.count("no changes") == 3
     assert not server.writes()
+
+
+@pytest.mark.parametrize("args, answer", [(["--dry-run"], "y\n"), ([], "n\n"), ([], "")])
+def test_nothing_is_sent_without_a_yes(server, events, args, answer):
+    replace(events, "Alkeiskurssi", "Uusi nimi")
+    before = events.read_text()
+    result = run("push", *args, ok=False, input=answer)
+    assert result.exit_code == 1
+    assert "Uusi nimi" in result.output
+    assert not server.writes()
+    assert events.read_text() == before
 
 
 def test_unedited_payload_is_the_server_object(server):
@@ -48,8 +59,8 @@ def test_unedited_payload_is_the_server_object(server):
 def test_text_edit_changes_only_that_text(server, events):
     before = copy.deepcopy(server.db)
     replace(events, "https://old.example", "https://new.example", count=99)
-    result = run("sync", "--apply", "--yes")
-    assert result.output.count("Applied and checked.") == 3
+    result = run("push", "--yes")
+    assert result.output.count("Sent and checked.") == 3
     for key, old in before.items():
         fi = old["traits"]["translations"]["fi"]
         fi["description"] = fi["description"].replace("old", "new")
@@ -58,11 +69,11 @@ def test_text_edit_changes_only_that_text(server, events):
 
 def test_diff_lists_everything_that_is_sent(server, events):
     replace(events, "street: Katu 1", "street: Uusikatu 9")
-    result = run("sync", "Alkeiskurssi", ok=False)
+    result = run("push", "Alkeiskurssi", "--dry-run", ok=False)
     assert result.exit_code == 1
     assert "1 change(s)" in result.output
     assert "pin on the map stays" in result.output
-    CliRunner().invoke(cli, ["sync", "Alkeiskurssi", "--apply"], input="y\n")
+    CliRunner().invoke(cli, ["push", "Alkeiskurssi"], input="y\n")
     changed = server.db["1"]["traits"]["channels"][0]
     assert changed["translations"]["fi"]["address"]["street"] == "Uusikatu 9"
     assert "externalPlaceIds" not in changed  # belonged to the old address
@@ -72,7 +83,7 @@ def test_diff_lists_everything_that_is_sent(server, events):
 def test_stale_status_is_not_sent(server, events):
     replace(events, "_status: published", "_status: draft", count=99)
     replace(events, "Alkeiskurssi\n", "Uusi nimi\n")
-    run("sync", "Uusi nimi", "--apply", "--yes")
+    run("push", "Uusi nimi", "--yes")
     assert server.db["1"]["status"] == "published"
 
 
@@ -80,7 +91,7 @@ def test_gap_is_shown_as_period(server, events):
     event = YAML().load(events)["events"][1]
     assert event["schedule"]["period"] == "P2W"
     replace(events, "Joka toinen viikko\n", "Joka 2. viikko\n")
-    run("sync", "Joka 2.", "--apply", "--yes")
+    run("push", "Joka 2.", "--yes")
     recurrence = server.db["2"]["traits"]["channels"][0]["events"][0]["recurrence"]
     assert (recurrence["period"], recurrence["gap"]) == ("P1W", "P1W")
 
@@ -94,7 +105,7 @@ def test_places_keep_identity_and_registration(server, events):
     event["channels"].reverse()
     event["channels"][0]["registration"]["url"] = "https://b2.example"
     yaml.dump(config, events)
-    result = run("sync", "Kaksi paikkaa", "--apply", "--yes")
+    result = run("push", "Kaksi paikkaa", "--yes")
     assert "channels[2].registration.url" in result.output
     assert "1 change(s)" in result.output
     channels = {c["id"]: c for c in server.db["3"]["traits"]["channels"]}
@@ -111,7 +122,7 @@ def test_adding_a_place(server, events):
     new["location"]["address"]["street"] = "Katu 5"
     event["channels"].insert(0, new)
     yaml.dump(config, events)
-    run("sync", "Kaksi paikkaa", "--apply", "--yes")
+    run("push", "Kaksi paikkaa", "--yes")
     streets = {
         c["id"]: c["translations"]["fi"]["address"]["street"]
         for c in server.db["3"]["traits"]["channels"]
@@ -139,7 +150,7 @@ def test_unsupported_schedule_survives_other_edits(server):
 def test_update_the_server_ignores_is_reported(server, events):
     server.ignore_updates = True
     replace(events, "Alkeiskurssi\n", "Uusi nimi\n")
-    result = run("sync", "Uusi nimi", "--apply", "--yes", ok=False)
+    result = run("push", "Uusi nimi", "--yes", ok=False)
     assert result.exit_code == 2
     assert "did not keep everything" in result.output
     assert "sent 'Uusi nimi', now 'Alkeiskurssi'" in result.output
@@ -156,7 +167,7 @@ def test_update_the_server_ignores_is_reported(server, events):
 def test_website_edit_during_review_stops_the_update(server, events, change):
     replace(events, "Alkeiskurssi\n", "Uusi nimi\n")
     server.after_get = lambda s: s.db["1"].update(**change)
-    result = run("sync", "Uusi nimi", "--apply", "--yes", ok=False)
+    result = run("push", "Uusi nimi", "--yes", ok=False)
     assert result.exit_code == 2
     assert "in the meantime" in result.output
     assert not server.writes()
@@ -165,17 +176,17 @@ def test_website_edit_during_review_stops_the_update(server, events, change):
 def test_open_on_the_website_needs_a_decision(server, events):
     server.db["1"]["lockedAt"] = time.time() * 1000
     replace(events, "Alkeiskurssi\n", "Uusi nimi\n")
-    result = run("sync", "Uusi nimi", "--apply", "--yes", ok=False)
+    result = run("push", "Uusi nimi", "--yes", ok=False)
     assert result.exit_code == 2
     assert "open on the website" in result.output
     assert not server.writes()
-    result = CliRunner().invoke(cli, ["sync", "Uusi nimi", "--apply"], input="y\n")
-    assert "Applied and checked." in result.output
+    result = CliRunner().invoke(cli, ["push", "Uusi nimi"], input="y\n")
+    assert "Sent and checked." in result.output
 
 
 def test_other_organisation_is_refused(server, events):
     server.db["1"]["group"] = "G2"
-    result = run("sync", "1", "--apply", "--yes", ok=False)
+    result = run("push", "1", "--yes", ok=False)
     assert result.exit_code == 2
     assert "belongs to group G2" in result.output
 
@@ -191,7 +202,7 @@ def edit(path, change):
 def test_event_ids_do_not_duplicate_the_schedule(server, events):
     server.db["1"]["traits"]["channels"][0]["events"] = [{**weekly_event(), "id": "e1"}]
     edit(events, lambda e: e["schedule"].update(exclude=["2027-01-19"]))
-    result = run("sync", "1", "--apply", "--yes")
+    result = run("push", "1", "--yes")
     assert "schedule.exclude" in result.output
     [event] = server.db["1"]["traits"]["channels"][0]["events"]
     assert event["id"] == "e1"
@@ -209,12 +220,12 @@ def test_hidden_content_is_removed_only_by_hand(server, events):
         event["schedule"].update(date="2027-02-01", start_time="18:00", end_time="19:00")
 
     edit(events, make_one_off)
-    result = run("sync", "1", "--apply", "--yes", ok=False)
+    result = run("push", "1", "--yes", ok=False)
     assert result.exit_code == 2
     assert "sessions with an exceptional time" in result.output
     assert not server.writes()
-    result = CliRunner().invoke(cli, ["sync", "1", "--apply"], input="y\n")
-    assert "Applied and checked." in result.output
+    result = CliRunner().invoke(cli, ["push", "1"], input="y\n")
+    assert "Sent and checked." in result.output
     assert server.db["1"]["traits"]["channels"][0]["events"][0]["recurrence"] == {}
 
 
@@ -224,7 +235,7 @@ def test_removing_a_place_with_a_hidden_schedule(server, events):
     config = yaml.load(events)
     config["events"][2]["channels"].pop(0)
     yaml.dump(config, events)
-    result = run("sync", "Kaksi paikkaa", "--apply", "--yes", ok=False)
+    result = run("push", "Kaksi paikkaa", "--yes", ok=False)
     assert "additional schedule" in result.output
     assert not server.writes()
 
@@ -252,7 +263,7 @@ def test_anything_the_server_changes_is_reported(server, events, damage):
     server.after_get = None
     FakeServer.__call__, saved = lambda _self, request: call(request), real_call
     try:
-        result = run("sync", "Uusi nimi", "--apply", "--yes", ok=False)
+        result = run("push", "Uusi nimi", "--yes", ok=False)
     finally:
         FakeServer.__call__ = saved
     assert result.exit_code == 2
@@ -277,20 +288,20 @@ def test_removals_the_server_ignores_are_reported(server, tmp_path, remove):
     run("download", "-o", "events.yaml")
     edit(tmp_path / "events.yaml", remove)
     server.ignore_updates = True
-    result = run("sync", "1", "--apply", "--yes", ok=False)
+    result = run("push", "1", "--yes", ok=False)
     assert result.exit_code == 2
     assert "did not keep everything" in result.output
     server.ignore_updates = False
-    assert "Applied and checked." in run("sync", "1", "--apply", "--yes").output
+    assert "Sent and checked." in run("push", "1", "--yes").output
 
 
 def test_moving_the_pin_is_shown_and_sent(server, events):
     edit(events, lambda e: e["location"]["address"].update(coordinates=[25.0, 60.3]))
-    assert "location.address.coordinates" in run("sync", "1", ok=False).output
-    run("sync", "1", "--apply", "--yes")
+    assert "location.address.coordinates" in run("push", "1", "--dry-run", ok=False).output
+    run("push", "1", "--yes")
     place = server.db["1"]["traits"]["channels"][0]
     assert place["map"]["center"]["coordinates"] == [25.0, 60.3]
-    assert "no changes" in run("sync", "1").output
+    assert "no changes" in run("push", "1", "--dry-run").output
 
 
 def test_old_errors_do_not_hide_new_ones(server, tmp_path):
@@ -302,7 +313,7 @@ def test_old_errors_do_not_hide_new_ones(server, tmp_path):
     run("download", "-o", "events.yaml")
     # An old error at a new position is still an old error.
     edit(path, lambda e: e["contacts"]["list"].insert(0, {"type": "phone", "value": "+358 9 1"}))
-    run("sync", "1", "--apply", "--yes")
+    run("push", "1", "--yes")
 
     def break_first_place(event):
         event["channels"][0]["registration"]["url"] = "oops"
@@ -311,7 +322,7 @@ def test_old_errors_do_not_hide_new_ones(server, tmp_path):
 
     server.requests.clear()
     edit(path, break_first_place)
-    output = run("sync", "1", "--apply", "--yes", ok=False).output
+    output = run("push", "1", "--yes", ok=False).output
     for message in ("not a web address", "longitude comes first", "before start_date"):
         assert message in output
     assert not server.writes()
@@ -323,7 +334,7 @@ def test_place_becomes_an_online_course(server, events):
 
     server.db["1"]["traits"]["channels"][0]["events"].pop()
     edit(events, change)
-    assert "Applied and checked." in run("sync", "1", "--apply", "--yes").output
+    assert "Sent and checked." in run("push", "1", "--yes").output
     place = server.db["1"]["traits"]["channels"][0]
     assert place["type"] == ["online"]
     assert "map" not in place
@@ -331,7 +342,7 @@ def test_place_becomes_an_online_course(server, events):
 
 def test_hidden_schedule_does_not_move_unnoticed(server, events):
     edit(events, lambda e: e["location"]["address"].update(street="Muu 1", city="Espoo"))
-    result = run("sync", "1", "--apply", "--yes", ok=False)
+    result = run("push", "1", "--yes", ok=False)
     assert "does not show move to Muu 1" in result.output
     assert not server.writes()
 
@@ -360,7 +371,7 @@ def test_incomplete_opening_hours_are_left_to_the_website():
 def test_empty_and_missing_are_the_same(server, events):
     server.db["1"]["traits"].update(photoAlt="", region=[])
     edit(events, lambda e: (e.pop("image", None), e["location"].pop("regions")))
-    assert "no changes" in run("sync", "1").output
+    assert "no changes" in run("push", "1", "--dry-run").output
 
 
 # --- continuous periods ("ajanjakso") ---------------------------------------
@@ -400,12 +411,12 @@ def test_continuous_period_round_trip(server, continuous):
         "timezone": "Europe/Helsinki",
     }
     assert "continuously, 2027-01-11 to 2027-05-31" in run("validate").output
-    assert "no changes" in run("sync").output
+    assert "no changes" in run("push", "--dry-run").output
 
 
 def test_continuous_period_can_be_extended(server, continuous):
     edit(continuous, lambda e: e["schedule"].update(end_date="2027-08-31"))
-    result = run("sync", "--apply", "--yes")
+    result = run("push", "--yes")
     assert "schedule.end_date" in result.output
     assert "1 change(s)" in result.output
     [event] = server.db["1"]["traits"]["channels"][0]["events"]
@@ -426,9 +437,9 @@ def test_schedule_type_can_be_changed(server, new_events, old, new):
     edit(new_events, lambda e: e.update(schedule=old))
     run("create", "1")
     edit(new_events, lambda e: e.update(schedule=new))
-    result = run("sync", "1", "--apply", "--yes")
+    result = run("push", "1", "--yes")
     if old != new:
-        assert "Applied and checked." in result.output
+        assert "Sent and checked." in result.output
     [event] = server.db["103"]["traits"]["channels"][0]["events"]
     assert event == SpecialCases.build_event(new)
 
@@ -440,7 +451,7 @@ def test_becoming_continuous_removes_exceptional_sessions_only_by_hand(server, e
         {"weekday": 3, "date": "2027-01-20", "startTime": "10:00", "endTime": "11:00"}
     ]
     edit(events, lambda e: e.update(schedule=CONTINUOUS))
-    result = run("sync", "1", "--apply", "--yes", ok=False)
+    result = run("push", "1", "--yes", ok=False)
     assert "sessions with an exceptional time" in result.output
     assert not server.writes()
 
@@ -464,11 +475,11 @@ def test_mistakes_in_continuous_periods(new_events, schedule, message):
 def test_regions_are_not_guessed_when_they_are_known(server, events):
     server.db["1"]["traits"]["region"] = []  # the whole country
     edit(events, lambda e: e["location"].pop("regions"))
-    assert "no changes" in run("sync", "1").output
+    assert "no changes" in run("push", "1", "--dry-run").output
     edit(events, lambda e: e["location"]["address"].update(city="Espoo"))
-    assert "region" not in run("sync", "1", ok=False).output
+    assert "region" not in run("push", "1", "--dry-run", ok=False).output
     server.db["1"]["traits"]["region"] = ["city/FI/Helsinki"]  # follows the address
-    assert "location.regions" in run("sync", "1", ok=False).output
+    assert "location.regions" in run("push", "1", "--dry-run", ok=False).output
 
 
 def test_file_edited_during_sync_is_not_overwritten(server, new_events, tmp_path):
@@ -476,13 +487,13 @@ def test_file_edited_during_sync_is_not_overwritten(server, new_events, tmp_path
     (tmp_path / "photo.jpg").write_bytes(b"\xff\xd8\xff\xe0 another picture")
     edited = new_events.read_text() + "# edited\n"
     server.after_get = lambda _s: new_events.write_text(edited)
-    assert "edited in the meantime" in run("sync", "1", "--apply", "--yes", ok=False).output
+    assert "edited in the meantime" in run("push", "1", "--yes", ok=False).output
     assert new_events.read_text() == edited
 
 
 def test_new_items_are_sent_and_checked_with_the_same_ids(server, events):
     edit(events, lambda e: e["contacts"]["list"].append({"type": "phone", "value": "+358 9 1"}))
-    assert "Applied and checked." in run("sync", "1", "--apply", "--yes").output
+    assert "Sent and checked." in run("push", "1", "--yes").output
     assert len(server.db["1"]["traits"]["contacts"]) == 2
 
 
@@ -508,14 +519,14 @@ def test_failure_in_body_is_an_error(server, events, monkeypatch):
         return real_call(self, request)
 
     monkeypatch.setattr(FakeServer, "__call__", failing)
-    result = run("sync", "Uusi nimi", "--apply", "--yes", ok=False)
+    result = run("push", "Uusi nimi", "--yes", ok=False)
     assert result.exit_code == 2
     assert "Resource is locked" in result.output
 
 
 def test_one_broken_activity_does_not_stop_the_rest(server, events):
     server.db["1"]["traits"]["channels"][0]["events"][0]["start"] = "2027-01-12T00:00:00Z"
-    result = run("sync", ok=False)
+    result = run("push", "--dry-run", ok=False)
     assert result.exit_code == 2
     assert result.output.count("no changes") == 2
 
@@ -526,7 +537,7 @@ def test_one_broken_activity_does_not_stop_the_rest(server, events):
 def test_inherited_key_is_not_used(server, events):
     text = events.read_text().replace("  - title:", "  - &first\n    title:", 1)
     events.write_text(text + "  - <<: *first\n    title:\n      fi: Kopio\n")
-    result = run("sync")
+    result = run("push", "--dry-run")
     assert "Only local (no _key): Kopio" in result.output
     run("create", "Kopio")
     assert server.db["1"]["traits"]["translations"]["fi"]["name"] == "Alkeiskurssi"
@@ -535,7 +546,7 @@ def test_inherited_key_is_not_used(server, events):
 
 def test_duplicate_keys_are_refused(events):
     replace(events, "_key: '2'", "_key: '1'")
-    result = run("sync", ok=False)
+    result = run("push", "--dry-run", ok=False)
     assert "both have _key 1" in result.output
 
 
@@ -546,8 +557,8 @@ def test_create_refuses_existing_key(server, events):
 
 
 def test_id_must_match(events):
-    assert run("sync", "--id", "2", ok=False).exit_code == 1
-    assert "own _key is 1" in run("sync", "Alkeis", "--id", "2", ok=False).output
+    assert run("push", "--id", "2", "--dry-run", ok=False).exit_code == 1
+    assert "own _key is 1" in run("push", "Alkeis", "--id", "2", "--dry-run", ok=False).output
 
 
 # --- creating -------------------------------------------------------------
@@ -592,7 +603,7 @@ def test_create_then_sync_is_clean(server, new_events):
     assert traits["region"] == ["city/FI/Espoo"]
     assert traits["requiredLocales"] == ["fi"]
     assert traits["channels"][0]["registrationRequired"] is False
-    assert run("sync", "1").output.startswith("Uusi kurssi: no changes")
+    assert run("push", "1", "--dry-run").output.startswith("Uusi kurssi: no changes")
 
 
 def test_create_keeps_file_formatting(server, new_events):
@@ -607,10 +618,10 @@ def test_changed_picture_is_uploaded_once(server, new_events, tmp_path):
     run("create", "1")
     first = server.db["103"]["traits"]["photo"]
     (tmp_path / "photo.jpg").write_bytes(b"\xff\xd8\xff\xe0 another picture")
-    assert "upload of" in run("sync", "1", ok=False).output
-    run("sync", "1", "--apply", "--yes")
+    assert "upload of" in run("push", "1", "--dry-run", ok=False).output
+    run("push", "1", "--yes")
     assert server.db["103"]["traits"]["photo"] != first
-    assert "no changes" in run("sync", "1").output
+    assert "no changes" in run("push", "1", "--dry-run").output
 
 
 def test_create_asks_about_the_same_title(server, new_events):
@@ -677,7 +688,7 @@ def test_templates_never_add_content(server, tmp_path):
     for foreign in ("99 euroa", "extra.example", "other.example"):
         assert text.count(foreign) == 1  # only in the defaults section
     assert "*registration" in text
-    assert run("sync", "--file", "fresh.yaml").output.count("no changes") == 3
+    assert run("push", "--file", "fresh.yaml", "--dry-run").output.count("no changes") == 3
 
 
 def test_times_are_quoted(events):
@@ -804,7 +815,7 @@ def test_sessions_follow_calendar_weeks():
 )
 def test_malformed_files_get_a_clean_error(server, tmp_path, text, message):
     (tmp_path / "events.yaml").write_text(text)
-    for command in (("validate",), ("sync",), ("create", "1")):
+    for command in (("validate",), ("push", "--dry-run",), ("create", "1")):
         result = run(*command, ok=False)
         assert result.exit_code == 1
         assert isinstance(result.exception, SystemExit)

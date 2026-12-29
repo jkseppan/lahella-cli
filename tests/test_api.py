@@ -618,11 +618,11 @@ class TestUpdateActivity:
 
 
 class TestApplyPlan:
-    """Tests for apply_plan() - syncing local changes to server."""
+    """Tests for apply_plan() - sending local changes to the server."""
 
     def test_apply_plan_success(self, httpx_mock: HTTPXMock):
         """Test successful application of local changes to server."""
-        from lahella_cli.sync_activities import apply_plan
+        from lahella_cli.push import apply_plan
         from lahella_cli.update_payload import plan_update
 
         activity_id = "128867852579"
@@ -663,7 +663,7 @@ class TestApplyPlan:
 
     def test_apply_plan_preserves_channel_id(self, httpx_mock: HTTPXMock):
         """Test that channel UUIDs are preserved when applying update."""
-        from lahella_cli.sync_activities import apply_plan
+        from lahella_cli.push import apply_plan
         from lahella_cli.update_payload import plan_update
 
         activity_id = "128867852579"

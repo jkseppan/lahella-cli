@@ -7,7 +7,7 @@ import pytest
 from click.testing import CliRunner
 
 from lahella_cli import __version__
-from lahella_cli.cli import cli, resolve_event, sync_exit_code
+from lahella_cli.cli import cli, resolve_event, exit_code
 
 
 EVENTS_YAML = """\
@@ -193,24 +193,24 @@ def test_create_dry_run_by_title(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# sync exit-code logic
+# exit-code logic
 # ---------------------------------------------------------------------------
 
-def test_sync_exit_code_no_diffs():
-    assert sync_exit_code(0, 0, False) == 0
+def test_exit_code_no_diffs():
+    assert exit_code(0, 0, False) == 0
 
 
-def test_sync_exit_code_diffs_not_applied():
-    assert sync_exit_code(3, 0, False) == 1
+def test_exit_code_diffs_not_applied():
+    assert exit_code(3, 0, False) == 1
 
 
-def test_sync_exit_code_all_applied():
-    assert sync_exit_code(3, 3, False) == 0
+def test_exit_code_all_applied():
+    assert exit_code(3, 3, False) == 0
 
 
-def test_sync_exit_code_partial_applied():
-    assert sync_exit_code(3, 1, False) == 1
+def test_exit_code_partial_applied():
+    assert exit_code(3, 1, False) == 1
 
 
-def test_sync_exit_code_errors():
-    assert sync_exit_code(0, 0, True) == 2
+def test_exit_code_errors():
+    assert exit_code(0, 0, True) == 2

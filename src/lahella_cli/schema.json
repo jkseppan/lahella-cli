@@ -459,7 +459,7 @@
       "properties": {
         "_key": {
           "type": "string",
-          "description": "Server-assigned ID (present after sync from lahella.fi)"
+          "description": "ID on the server; written by create and download"
         },
         "title": {
           "$ref": "#/$defs/localizedText"

@@ -294,7 +294,7 @@ def format_diffs(
             auto-detects based on sys.stdout.isatty() (and respects the
             NO_COLOR environment variable).
         to_local: Show how the local values would change to those of the
-            server (as in pull), instead of the other way round (as in sync).
+            server (as in pull), instead of the other way round (as in push).
 
     Returns a human-readable string showing what changes.
     """

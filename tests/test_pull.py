@@ -73,7 +73,7 @@ def created(server, tmp_path):
     path.write_text(FILE)
     run("create", "Aamu")
     run("create", "Ilta")
-    assert "no changes" in run("sync").output
+    assert "no changes" in run("push", "--dry-run").output
     server.requests.clear()
     return path
 
@@ -94,7 +94,7 @@ def pull(path, *args):
     run("pull", "--yes", *args)
     run("validate")
     after = path.read_text()
-    assert run("sync").output.count("no changes") == 2
+    assert run("push", "--dry-run").output.count("no changes") == 2
     return changed_lines(before, after)
 
 
@@ -169,7 +169,7 @@ def test_new_picture_on_the_website(server, created):
     created.write_text(text)
     run("pull", "--yes")  # has nothing to say about a picture that is not sent yet
     assert created.read_text() == text
-    run("sync", "--apply", "--yes")
+    run("push", "--yes")
     assert "sha256" in created.read_text()
     traits(server)["photo"] = "from-the-website"
     pull(created)

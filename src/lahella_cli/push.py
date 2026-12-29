@@ -2,7 +2,7 @@
 """
 Push one local event to the server and check that the server kept it.
 
-Library functions backing the ``lahella sync`` and ``lahella create`` subcommands.
+Library functions backing the ``lahella push`` and ``lahella create`` subcommands.
 """
 
 import time

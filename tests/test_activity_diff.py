@@ -771,7 +771,7 @@ class TestServerGeneratedFields:
 
 class TestDownloadSyncIdempotency:
     """
-    Tests that download → sync produces no diffs.
+    Tests that download → push produces no diffs.
 
     This verifies the invariant: if we download an activity from the server,
     apply template matching, and then compare it against the server again,
@@ -779,7 +779,7 @@ class TestDownloadSyncIdempotency:
 
     These tests catch asymmetries between:
     - convert_activity_to_yaml_schema() (used by download)
-    - diff_activities() (used by sync)
+    - diff_activities() (used by push)
     - template matching (which can add/remove fields via anchors)
     """
 
@@ -787,7 +787,7 @@ class TestDownloadSyncIdempotency:
         self, api_activity: dict, template_yaml: str | None = None
     ) -> list:
         """
-        Simulate the download → sync workflow and return any diffs.
+        Simulate the download → push workflow and return any diffs.
 
         Args:
             api_activity: Activity dict as returned by the server API

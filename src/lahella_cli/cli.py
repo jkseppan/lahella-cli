@@ -2,7 +2,7 @@
 """Unified ``lahella`` command-line interface.
 
 A single click group with subcommands (init, login, auth, list, download,
-create, sync) replacing the old collection of ``lahella-*`` scripts.
+create, push, pull) replacing the old collection of ``lahella-*`` scripts.
 """
 
 import json
@@ -37,7 +37,7 @@ from .field_mapping import LOCALES, normalize_text
 from .images import PendingImage, pending_image
 from .options import NAMES, Options, OptionsUnavailableError, load_options
 from .pull import differences, pull_event
-from .sync_activities import (
+from .push import (
     ChangedMeanwhileError,
     apply_plan,
     check_result,
@@ -149,18 +149,18 @@ def resolve_event(events: list[dict], selector: str) -> dict:
     raise click.ClickException(f"No event matches '{selector}'.\n{available}")
 
 
-def sync_exit_code(n_diffs: int, n_applied: int, had_errors: bool) -> int:
-    """Compute the sync exit code.
+def exit_code(n_diffs: int, n_sent: int, had_errors: bool) -> int:
+    """Compute the exit code of push and pull.
 
-    0 = no differences, or all applied successfully.
-    1 = differences found but not (all) applied.
+    0 = no differences, or all sent or copied.
+    1 = differences found but not (all) sent or copied.
     2 = errors occurred.
     """
     if had_errors:
         return 2
     if n_diffs == 0:
         return 0
-    if n_applied >= n_diffs:
+    if n_sent >= n_diffs:
         return 0
     return 1
 
@@ -585,7 +585,7 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
     if own_key(course):
         raise click.ClickException(
             f"'{title}' already exists on the server (_key {own_key(course)}). "
-            "Use `lahella sync` to update it, or delete the _key to create another copy."
+            "Use `lahella push` to update it, or delete the _key to create another copy."
         )
     _check_or_abort(course)
     image = _find_image(course, file_)
@@ -636,7 +636,7 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
             f"The activity was created, but {file_} could not be updated ({e}). "
             f"Add `_key: '{key}'` to '{title}' by hand; running create again would duplicate it."
         ) from e
-    click.echo(f"Wrote _key back into {file_} so future syncs match this activity.")
+    click.echo(f"Wrote _key back into {file_} so that push and pull find this activity.")
 
     try:
         problems = check_result(session, payload, {}, str(key), auth_cfg["group_id"])
@@ -653,7 +653,6 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
 
 @cli.command()
 @click.argument("selector", required=False)
-@click.option("--all", "all_", is_flag=True, help="Sync every event that has a _key (the default).")
 @click.option(
     "--file", "file_",
     type=click.Path(path_type=Path),
@@ -662,30 +661,29 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
     help="Local events YAML file.",
 )
 @click.option("--id", "id_", help="Server _key to use for a SELECTOR that has none of its own.")
-@click.option("--apply", "apply_", is_flag=True, help="Push LOCAL changes to the server.")
-@click.option("--yes", is_flag=True, help="Skip per-item confirmation when applying.")
+@click.option("--dry-run", is_flag=True, help="Only show the differences.")
+@click.option("--yes", is_flag=True, help="Skip per-item confirmation.")
 @click.pass_context
-def sync(
+def push(
     ctx: click.Context,
     selector: str | None,
-    all_: bool,
     file_: Path,
     id_: str | None,
-    apply_: bool,
+    dry_run: bool,
     yes: bool,
 ) -> None:
-    """Compare local events with the server and send changes.
+    """Send edits made in your events file to the server.
 
-    With no SELECTOR, every event that has a _key is compared. Applying a diff
-    pushes your LOCAL values up to the server. The diff lists everything that
-    would change; whatever else the server has is left as it is.
+    With no SELECTOR, every event that has a _key is compared. The differences
+    are shown before anything is sent. They list everything that would change;
+    whatever else the server has is left as it is.
 
-    Note that a difference may also come from an edit made on the website.
-    Applying then undoes that edit, so read the diff first. To copy the edit
-    to your file instead, use `lahella pull`.
+    This replaces the SERVER's values, also those that somebody has edited on
+    the website, so read the diff first. To copy such edits to your file
+    instead, use `lahella pull`.
 
-    Exit status: 0 = no differences or all applied, 1 = differences not
-    applied, 2 = errors.
+    Exit status: 0 = no differences or all sent, 1 = differences not sent,
+    2 = errors.
     """
     yaml, config, events = _load_events_config(file_)
 
@@ -703,15 +701,12 @@ def sync(
             click.echo("No local events have a _key yet. Nothing to compare.")
             _exit(ctx, 0)
 
-    if apply_:
-        click.echo("Applying will push LOCAL changes UP to the server.", err=True)
-
     auth_cfg = load_auth_config()
     session = get_authenticated_session(auto_refresh=True)
     group_id = auth_cfg["group_id"]
 
     n_diffs = 0
-    n_applied = 0
+    n_sent = 0
     had_errors = False
     unchanged: list[dict] = []
     options = _load_options()
@@ -762,13 +757,13 @@ def sync(
                 err=True,
             )
 
-        if not apply_:
+        if dry_run:
             continue
         if yes and (plan.losses or is_open):
-            click.echo(f"{title}: not applied; run without --yes to decide.", err=True)
+            click.echo(f"{title}: not sent; run without --yes to decide.", err=True)
             had_errors = True
             continue
-        if not yes and not click.confirm(f"Apply changes to '{title}'?"):
+        if not yes and not click.confirm(f"Send these to '{title}' on the server?"):
             click.echo("Skipped.")
             continue
 
@@ -781,14 +776,14 @@ def sync(
             apply_plan(session, plan, server_activity, group_id)
         except ChangedMeanwhileError:
             click.echo(
-                f"{title}: not applied; it was edited or opened on the website in the meantime. "
-                "Run sync again.",
+                f"{title}: not sent; it was edited or opened on the website in the meantime. "
+                "Run push again.",
                 err=True,
             )
             had_errors = True
             continue
         except Exception as e:  # report and continue
-            click.echo(f"{title}: error applying the update: {e}", err=True)
+            click.echo(f"{title}: error sending the update: {e}", err=True)
             had_errors = True
             continue
 
@@ -802,20 +797,18 @@ def sync(
             _show_differences(problems)
             had_errors = True
         else:
-            n_applied += 1
-            click.echo("Applied and checked.")
+            n_sent += 1
+            click.echo("Sent and checked.")
 
-    if n_diffs and not apply_:
+    if n_diffs > n_sent and not had_errors:
         click.echo(
-            "\nTo send your version to the server, use `lahella sync --apply`. "
-            f"To copy the server's version to {file_}, use `lahella pull`.",
-            err=True,
+            f"\nTo copy the server's version to {file_} instead, use `lahella pull`.", err=True
         )
     report_surprises(unchanged)
     if not selector:
         _report_unmatched(session, group_id, events)
 
-    _exit(ctx, sync_exit_code(n_diffs, n_applied, had_errors))
+    _exit(ctx, exit_code(n_diffs, n_sent, had_errors))
 
 
 @cli.command()
@@ -897,7 +890,7 @@ def pull(ctx: click.Context, selector: str | None, file_: Path, yes: bool) -> No
 
     if not selector:
         _report_unmatched(session, group_id, events)
-    _exit(ctx, sync_exit_code(n_diffs, n_copied, had_errors))
+    _exit(ctx, exit_code(n_diffs, n_copied, had_errors))
 
 
 def _report_unmatched(session: httpx2.Client, group_id: str, events: list[dict]) -> None:
