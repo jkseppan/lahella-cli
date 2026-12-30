@@ -4,6 +4,7 @@ import copy
 import json
 import re
 import stat
+import subprocess
 import time
 
 import httpx2
@@ -722,6 +723,17 @@ def test_init_protects_credentials(tmp_path, monkeypatch):
         "1 event(s), 0 error(s), 0 warning(s)\n"
     )
     assert not (tmp_path / "events.yaml").exists()  # so that download can write it
+
+
+def test_init_adds_only_what_git_does_not_ignore_yet(tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    (tmp_path / ".gitignore").write_text("auth.*\n")
+    folder = tmp_path / "lahella"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    CliRunner().invoke(cli, ["init"], input="a@example.com\n1\n\n")
+    assert (folder / "auth.yaml").exists()
+    assert not (folder / ".gitignore").exists()
 
 
 # --- validation -----------------------------------------------------------

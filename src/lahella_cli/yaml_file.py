@@ -1,6 +1,7 @@
 """Loading and saving YAML files without mangling them."""
 
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -39,7 +40,24 @@ def dump_to_string(yaml: YAML, data: Any) -> str:
 
     stream = io.StringIO()
     yaml.dump(data, stream)
-    return stream.getvalue()
+    text = stream.getvalue()
+    source = getattr(yaml, "text", None)
+    return _rejoin_alias_comments(text, source) if source else text
+
+
+def _rejoin_alias_comments(text: str, source: str) -> str:
+    """Undo a quirk of ruamel, which moves a comment after an alias to the next line."""
+    comments = {
+        (m[1].strip(), m[3]): m[2] for m in re.finditer(r"(?m)^(.*\*[\w.-]+)([ \t]+)(#.*)$", source)
+    }
+    result: list[str] = []
+    for line in text.split("\n"):
+        space = comments.get((result[-1].strip(), line.strip())) if result else None
+        if space:
+            result[-1] += space + line.strip()
+        else:
+            result.append(line)
+    return "\n".join(result)
 
 
 class RoundTripYAML(YAML):

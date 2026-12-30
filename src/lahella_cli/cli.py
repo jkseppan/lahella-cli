@@ -7,6 +7,7 @@ create, push, pull, delete) replacing the old collection of ``lahella-*`` script
 
 import json
 import re
+import subprocess
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -40,7 +41,7 @@ from .example import example_events
 from .field_mapping import LOCALES, normalize_text
 from .images import PendingImage, pending_image
 from .options import NAMES, Options, OptionsUnavailableError, load_options
-from .pull import differences, pull_event
+from .pull import describe_parts, differences, is_composed, pull_event
 from .push import (
     ChangedMeanwhileError,
     apply_plan,
@@ -319,6 +320,29 @@ def cli() -> None:
     """Manage Lähellä.fi activity listings from YAML files."""
 
 
+def _is_ignored(name: str) -> bool:
+    """Whether git ignores a file already, for example through a folder above this one."""
+    try:
+        result = subprocess.run(["git", "check-ignore", "-q", name], capture_output=True)
+    except OSError:  # there is no git
+        return False
+    return result.returncode == 0
+
+
+def _ignore_credentials() -> None:
+    """Keep the credentials out of git; the event files are meant to live there."""
+    gitignore = Path(".gitignore")
+    lines = gitignore.read_text().splitlines() if gitignore.exists() else []
+    missing = [
+        name
+        for name in (str(AUTH_FILE), f"{AUTH_FILE}.lock")
+        if name not in lines and not _is_ignored(name)
+    ]
+    if missing:
+        write_atomic(gitignore, "\n".join([*lines, *missing]) + "\n")
+        click.echo(f"Added {', '.join(missing)} to .gitignore")
+
+
 @cli.command()
 def init() -> None:
     """Set up a folder with auth.yaml and an example.yaml."""
@@ -349,13 +373,7 @@ def init() -> None:
     write_atomic(AUTH_FILE, dump_to_string(yaml, {"auth": auth}), private=True)
     click.echo(f"Wrote {AUTH_FILE}")
 
-    # The event files are meant to live in git; the credentials are not.
-    gitignore = Path(".gitignore")
-    lines = gitignore.read_text().splitlines() if gitignore.exists() else []
-    missing = [name for name in ("auth.yaml", "auth.yaml.lock") if name not in lines]
-    if missing:
-        write_atomic(gitignore, "\n".join([*lines, *missing]) + "\n")
-        click.echo(f"Added {', '.join(missing)} to .gitignore")
+    _ignore_credentials()
 
     if EXAMPLE_FILE.exists():
         click.echo(f"{EXAMPLE_FILE} already exists; leaving it untouched.")
@@ -833,6 +851,7 @@ def pull(ctx: click.Context, selector: str | None, file_: Path, yes: bool) -> No
     With no SELECTOR, every event that has a _key is compared. Only the fields
     that differ are written; the rest of the file stays as it is. An event that
     shares a changed text with others through an anchor gets its own copy.
+    Texts that are lists of parts are only compared; edit those by hand.
 
     This replaces your LOCAL values, also those that you have edited but not
     sent yet, so read the diff first. Nothing is sent to the server.
@@ -882,6 +901,16 @@ def pull(ctx: click.Context, selector: str | None, file_: Path, yes: bool) -> No
                 "itself, so the texts may be unfinished.",
                 err=True,
             )
+        manual = [d for d in diffs if is_composed(event, d.path)]
+        for diff in manual:
+            click.echo(
+                f"  {diff.path} is put together from parts, so edit it by hand: "
+                f"{describe_parts(event, diff.path, diff.server_value or '')}."
+            )
+        if len(manual) == len(diffs):
+            continue
+        if manual:
+            click.echo("  The other changes can be copied.")
         if not yes and not click.confirm(f"Copy these to '{title}' in {file_}?"):
             click.echo("Skipped.")
             continue
@@ -890,7 +919,7 @@ def pull(ctx: click.Context, selector: str | None, file_: Path, yes: bool) -> No
         except OSError as e:
             raise click.ClickException(f"Not saved: {e}. Run pull again.") from e
         text = new_text
-        n_copied += 1
+        n_copied += not manual
         click.echo(f"Saved in {file_}.")
 
     if not selector:

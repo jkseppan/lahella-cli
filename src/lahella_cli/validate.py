@@ -12,11 +12,19 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from importlib import resources
+from itertools import pairwise
 from typing import Any
 
 from jsonschema import Draft7Validator
 
-from .field_mapping import CONTINUOUS, LOCALES, extract_html_text, get_nested
+from .field_mapping import (
+    CONTINUOUS,
+    LOCALES,
+    extract_html_text,
+    get_nested,
+    join_texts,
+    text_parts,
+)
 from .options import Options
 
 # Text lengths the website's form allows, counted without markup.
@@ -92,7 +100,7 @@ def _describe(error: Any) -> list[str]:
             ]
         case "enum":
             return [f"{where}: {value!r} is not allowed{_suggest(value, error.validator_value)}"]
-        case "type" if error.validator_value == "string" and not isinstance(value, (dict, list)):
+        case "type" if "string" in error.validator_value and not isinstance(value, list):
             return [f"{where}: {value} is not text; put it in quotes"]
         case "type" if where.endswith(("title", "summary", "description", "info")):
             return [f"{where}: needs a language, like {{fi: ...}}"]
@@ -296,6 +304,8 @@ def validate_event(event: dict, options: Options | None = None) -> Report:
     for error in sorted(found, key=lambda e: str(e.absolute_path)):
         report.errors += _describe(error)
         malformed.add(tuple(error.absolute_path))
+    _check_parts(event, "", report)
+    event = join_texts(event)
 
     def is_sound(*path: str | int) -> bool:
         """Whether the checks below can assume the right structure at a path."""
@@ -340,6 +350,23 @@ def validate_event(event: dict, options: Options | None = None) -> Report:
     if pricing.get("type") == "paid" and not pricing.get("info"):
         report.warnings.append("pricing: paid, but info does not say how much")
     return report
+
+
+def _check_parts(value: Any, path: str, report: Report) -> None:
+    """Warn about words that run together where two parts of a text meet."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _check_parts(item, f"{path}.{key}" if path else key, report)
+    elif isinstance(value, list) and path.rsplit(".", 1)[-1] in LOCALES:
+        parts = text_parts(value)
+        for i, (a, b) in enumerate(pairwise(parts), 1):
+            if not (isinstance(a, str) and isinstance(b, str)):
+                continue
+            if re.search(r"[^\s>]\0[^\s<]", f"{a}\0{b}"):
+                report.warnings.append(f"{path}: parts {i} and {i + 1} meet without a space")
+    elif isinstance(value, list):
+        for i, item in enumerate(value, 1):
+            _check_parts(item, f"{path}[{i}]", report)
 
 
 def _check_channel(

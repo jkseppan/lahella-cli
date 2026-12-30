@@ -209,12 +209,34 @@ def extract_html_text(html: str) -> str:
     return normalize_text("".join(extractor.text_parts))
 
 
+def text_parts(text: Any) -> list[Any]:
+    """The parts of a text, which may be a list of texts or of further lists."""
+    if not isinstance(text, list):
+        return [text]
+    return [part for item in text for part in text_parts(item)]
+
+
+def join_texts(value: Any) -> Any:
+    """Copy (a part of) an event so that texts written as lists of parts become one text."""
+    if isinstance(value, list):
+        return [join_texts(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    result = {k: join_texts(v) for k, v in value.items()}
+    if set(result) <= set(LOCALES):
+        for loc, text in result.items():
+            parts = text_parts(text)
+            if isinstance(text, list) and all(isinstance(p, str) for p in parts):
+                result[loc] = "".join(parts)
+    return result
+
+
 _TAG_ALIASES = {"b": "strong", "i": "em"}
 _IGNORED_TAGS = {"span", "font"}
 _KEPT_ATTRS = {"href", "src"}
 
 
-def _html_tokens(html: str) -> list[tuple]:
+def html_tokens(html: str) -> list[tuple]:
     """Reduce HTML to the parts a reader would notice: tags, links and text."""
     if "<" not in html:
         html = f"<p>{html}</p>"
@@ -267,7 +289,7 @@ def html_texts_equal(html1: str, html2: str) -> bool:
     """
     if not html1 or not html2:
         return not html1 and not html2
-    return html1 == html2 or _html_tokens(html1) == _html_tokens(html2)
+    return html1 == html2 or html_tokens(html1) == html_tokens(html2)
 
 
 # =============================================================================
@@ -902,6 +924,7 @@ class Transformer:
         Returns:
             API payload dict ready for POST/PUT
         """
+        course = join_texts(course)
         if validate:
             self.validate_required(course)
 

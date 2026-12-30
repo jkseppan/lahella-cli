@@ -40,6 +40,33 @@
       "additionalProperties": false,
       "minProperties": 1
     },
+    "composedText": {
+      "type": "object",
+      "description": "Localized HTML text. A text can also be a list of parts, which are joined with nothing in between; use anchors to share parts between events.",
+      "properties": {
+        "fi": {
+          "$ref": "#/$defs/textParts"
+        },
+        "en": {
+          "$ref": "#/$defs/textParts"
+        },
+        "sv": {
+          "$ref": "#/$defs/textParts"
+        }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "textParts": {
+      "type": [
+        "string",
+        "array"
+      ],
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/textParts"
+      }
+    },
     "richTextHtml": {
       "type": "string",
       "description": "HTML rich text. Supported tags: <p dir=\"ltr\">, <strong> (bold), <em> (italic), <u> (underline), <a href=\"...\" rel=\"noopener noreferrer nofollow\"> (links), <ul>/<ol>/<li> (lists, can be nested). All text must be wrapped in <p> tags. Empty paragraph: <p></p>"
@@ -258,7 +285,7 @@
           "$ref": "#/$defs/address"
         },
         "summary": {
-          "$ref": "#/$defs/localizedText"
+          "$ref": "#/$defs/composedText"
         },
         "accessibility": {
           "type": "array",
@@ -306,7 +333,7 @@
           "$ref": "#/$defs/pricingType"
         },
         "info": {
-          "$ref": "#/$defs/localizedText"
+          "$ref": "#/$defs/composedText"
         }
       },
       "additionalProperties": false
@@ -330,7 +357,7 @@
           "type": "string"
         },
         "info": {
-          "$ref": "#/$defs/localizedText"
+          "$ref": "#/$defs/composedText"
         }
       },
       "additionalProperties": false
@@ -480,10 +507,10 @@
           "description": "Which translations are required"
         },
         "summary": {
-          "$ref": "#/$defs/localizedText"
+          "$ref": "#/$defs/composedText"
         },
         "description": {
-          "$ref": "#/$defs/localizedText"
+          "$ref": "#/$defs/composedText"
         },
         "categories": {
           "type": "object",

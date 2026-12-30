@@ -17,7 +17,7 @@ from ruamel.yaml.scalarstring import DoubleQuotedScalarString, ScalarString
 
 from .activity_diff import FieldDiff, values_equal, without_direction
 from .download_activities import convert_activity_to_yaml_schema, ensure_anchors_dump, set_merge_key
-from .field_mapping import explicit_regions
+from .field_mapping import LOCALES, explicit_regions, get_nested, html_tokens
 from .update_payload import plan_update
 from .validate import plain
 from .yaml_file import dump_to_string, parse_round_trip
@@ -28,6 +28,51 @@ _BLANK = (None, "", [], {})
 _PER_PLACE = ("location", "schedule", "registration")
 
 
+def is_composed(event: dict, path: str) -> bool:
+    """Whether a text is written as a list of parts in the file."""
+    path = re.sub(r"^channels\[\d+\]\.", "", path)
+    return _is_text(path) and any(
+        isinstance(get_nested(place, path), list)
+        for place in (event, *(event.get("channels") or []))
+    )
+
+
+def _is_text(path: str) -> bool:
+    return path.rsplit(".", 1)[-1] in LOCALES
+
+
+def describe_parts(event: dict, path: str, server_text: str) -> str:
+    """Tell which parts of a text the server does not have any more."""
+    if m := re.match(r"channels\[(\d+)\]\.(.*)", path):
+        channels = event.get("channels") or []
+        place = channels[int(m[1]) - 1] if int(m[1]) <= len(channels) else {}
+        text = get_nested(place, m[2]) or get_nested(event, m[2])
+    else:
+        text = get_nested(event, path)
+    changed = [
+        f"part {i} (*{name})" if name else f"part {i}"
+        for i, (part, name) in enumerate(_named_parts(text), 1)
+        if not _contains(server_text, str(part))
+    ]
+    if not changed:
+        return "all the parts are still there, but something else or their order differs"
+    return f"the server does not have {', '.join(changed)} as such"
+
+
+def _named_parts(text: Any, name: str | None = None) -> list[tuple[Any, str | None]]:
+    name = _anchor(text) or name
+    if not isinstance(text, list):
+        return [(text, name)]
+    return [part for item in text for part in _named_parts(item, name)]
+
+
+def _contains(whole: str, part: str) -> bool:
+    if " ".join(part.split()) in " ".join(without_direction(whole).split()):
+        return True
+    a, b = html_tokens(whole), html_tokens(part)
+    return any(a[i : i + len(b)] == b for i in range(len(a) - len(b) + 1))
+
+
 def differences(event: dict, activity: dict, group_id: str) -> list[FieldDiff]:
     """What a pull would change; each diff has the server's value as server_value."""
     return plan_update(plain(event), activity, group_id).diffs
@@ -36,6 +81,9 @@ def differences(event: dict, activity: dict, group_id: str) -> list[FieldDiff]:
 def pull_event(text: str, index: int, activity: dict, group_id: str) -> str:
     """
     Return the text of an events file with one event as it is on the server.
+
+    Texts that are put together from parts are left alone, because there is no
+    telling which part an edit belongs to, and others may use the same part.
 
     Raises ValueError if that cannot be done without affecting anything else.
     """
@@ -48,7 +96,7 @@ def pull_event(text: str, index: int, activity: dict, group_id: str) -> str:
     for same in (_same, _same, _identical):
         yaml, config = parse_round_trip(text)
         event = config["events"][index]
-        diffs = differences(event, activity, group_id)
+        diffs = _writable(event, differences(event, activity, group_id))
         if not diffs:
             break
         new, keys = _adapt(event, server, diffs)
@@ -56,11 +104,16 @@ def pull_event(text: str, index: int, activity: dict, group_id: str) -> str:
         ensure_anchors_dump(config)
         text = _restore_others(dump_to_string(yaml, config), index, original)
     else:
-        diffs = differences(parse_round_trip(text)[1]["events"][index], activity, group_id)
+        event = parse_round_trip(text)[1]["events"][index]
+        diffs = _writable(event, differences(event, activity, group_id))
     if diffs:
         paths = ", ".join(d.path for d in diffs)
         raise ValueError(f"cannot write these fields to the file; edit them by hand: {paths}")
     return text
+
+
+def _writable(event: dict, diffs: list[FieldDiff]) -> list[FieldDiff]:
+    return [d for d in diffs if not is_composed(event, d.path)]
 
 
 def _tidy(value: Any) -> Any:
@@ -138,12 +191,25 @@ def _adapt(event: CommentedMap, server: dict, diffs: list[FieldDiff]) -> tuple[d
 # Comparing
 # ---------------------------------------------------------------------------
 
-def _identical(_path: str, old: Any, new: Any) -> bool:
-    return plain(old) == plain(new)
+def _keeps_parts(path: str, old: Any, new: Any) -> bool:
+    return isinstance(old, list) and _is_text(path) and (new is None or isinstance(new, str))
+
+
+def _identical(path: str, old: Any, new: Any) -> bool:
+    if isinstance(old, dict) and isinstance(new, dict):
+        return all(
+            _identical(f"{path}.{k}" if path else k, old[k], new[k])
+            if k in old and k in new
+            else _keeps_parts(k, old.get(k), new.get(k))
+            for k in {**old, **new}
+        )
+    return _keeps_parts(path, old, new) or plain(old) == plain(new)
 
 
 def _same(path: str, old: Any, new: Any) -> bool:
     """Whether two values mean the same, so that the local spelling can stay."""
+    if _keeps_parts(path, old, new):
+        return True
     if isinstance(old, dict) and new is None:
         new = {}
     if isinstance(new, dict) and old is None:
