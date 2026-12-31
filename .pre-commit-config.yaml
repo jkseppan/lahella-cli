@@ -1,4 +1,9 @@
 repos:
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: a8821fe59d8acea05adef9c37bbe982230518200  # frozen: v1.34.0
+    hooks:
+      - id: zizmor
+
   - repo: local
     hooks:
       - id: ruff-check
