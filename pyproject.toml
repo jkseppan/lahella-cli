@@ -1,6 +1,6 @@
 [project]
 name = "lahella-cli"
-version = "0.2.0.dev0"
+version = "0.2.0"
 description = "CLI tool for managing Lähellä.fi activity listings via YAML"
 readme = "README.md"
 license = "MIT"
