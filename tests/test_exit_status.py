@@ -97,6 +97,7 @@ def test_not_created_twice(server, new_events, answer):
     result = run(*CREATE, ok=False, input=answer)
     assert result.exit_code == 1
     assert "Aborted!" in result.output
+    assert "push SELECTOR --id 1" in result.output, "how to use the existing activity"
 
 
 def test_login_without_a_password(server):

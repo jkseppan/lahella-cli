@@ -565,6 +565,88 @@ def test_id_must_match(events):
     assert "own _key is 1" in run("push", "Alkeis", "--id", "2", "--dry-run", ok=False).output
 
 
+@pytest.fixture
+def unlinked(server, events):
+    """The downloaded file, with the first event edited and its _key taken away."""
+    replace(events, "Alkeiskurssi\n", "Uusi nimi  # better\n")
+    replace(events, "    _key: '1'\n", "")
+    replace(events, "events:\n", "events:\n  # The first one\n")
+    return events
+
+
+def linked(text):
+    return text.replace("  # The first one\n  - ", "  # The first one\n  - _key: '1'\n    ")
+
+
+LINK = ("push", "Uusi nimi", "--id", "1")
+
+
+def test_id_links_the_event(server, unlinked):
+    before = unlinked.read_text()
+    assert "Only local (no _key): Uusi nimi" in run("push", "--dry-run").stderr
+    result = run(*LINK, input="y\n")
+    assert "Sent and checked." in result.output
+    assert "Wrote _key back into events.yaml" in result.output
+    assert server.db["1"]["traits"]["translations"]["fi"]["name"] == "Uusi nimi"
+    assert unlinked.read_text() == linked(before)
+    result = run("push", "--dry-run")
+    assert result.output.count("no changes") == 3
+    assert "Only" not in result.output
+
+
+@pytest.mark.parametrize("args, answer", [(["--dry-run"], ""), ([], "n\n")])
+def test_id_links_nothing_that_is_not_sent(server, unlinked, args, answer):
+    before = unlinked.read_text()
+    assert run(*LINK, *args, ok=False, input=answer).exit_code == 1
+    assert unlinked.read_text() == before
+    assert not server.writes()
+
+
+def test_id_links_also_an_event_without_changes(server, unlinked):
+    server.db["1"]["traits"]["translations"]["fi"]["name"] = "Uusi nimi"
+    before = unlinked.read_text()
+    assert "Wrote" not in run(*LINK, "--dry-run").output
+    assert unlinked.read_text() == before
+    assert "Wrote _key back" in run(*LINK).output
+    assert not server.writes()
+    assert unlinked.read_text() == linked(before)
+
+
+def test_id_that_the_event_has_already(server, events):
+    replace(events, "Alkeiskurssi\n", "Uusi nimi\n")
+    before = events.read_text()
+    assert "Wrote" not in run(*LINK, "--yes").output
+    assert events.read_text() == before
+
+
+def test_id_links_although_the_server_changes_something(server, unlinked):
+    server.ignore_updates = True
+    before = unlinked.read_text()
+    result = run(*LINK, "--yes", ok=False)
+    assert result.exit_code == 2
+    assert "did not keep everything" in result.output
+    assert unlinked.read_text() == linked(before)
+
+
+def test_id_of_another_event_in_the_file(server, unlinked):
+    before = unlinked.read_text()
+    result = run("push", "Uusi nimi", "--id", "2", "--yes", ok=False)
+    assert result.exit_code == 2
+    assert "'Joka toinen viikko' already has _key 2" in result.output
+    assert unlinked.read_text() == before
+    assert not server.writes()
+
+
+def test_id_is_not_written_over_somebody_elses_edit(server, unlinked):
+    edited = unlinked.read_text() + "# mine\n"
+    server.after_get = lambda _s: unlinked.write_text(edited)
+    result = run(*LINK, "--yes", ok=False)
+    assert result.exit_code == 2
+    assert "was edited in the meantime" in result.output
+    assert "Add `_key: '1'` to 'Uusi nimi' by hand" in result.output
+    assert unlinked.read_text() == edited
+
+
 # --- creating -------------------------------------------------------------
 
 NEW_EVENTS = """\

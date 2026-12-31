@@ -273,6 +273,33 @@ def _remember_image(event: dict, image: PendingImage, photo_id: str) -> None:
     append_keys(event["image"], {"id": photo_id, "sha256": image.sha256})
 
 
+def _write_key(
+    yaml: RoundTripYAML, config: dict, event: dict, key: str, file_: Path
+) -> None:
+    """Link an event in the file to an activity, or raise OSError."""
+    if isinstance(event, CommentedMap):
+        event.insert(0, "_key", key)
+    else:
+        event["_key"] = key
+    save_round_trip(yaml, config, file_)
+    click.echo(f"Wrote _key back into {file_} so that push and pull find this activity.")
+
+
+def _link(yaml: RoundTripYAML, config: dict, event: dict, key: str, file_: Path) -> bool:
+    """Like _write_key, but with a message if that fails; returns whether it worked."""
+    try:
+        _write_key(yaml, config, event, key, file_)
+    except OSError as e:
+        title = _display_title(event)
+        click.echo(
+            f"{title}: {file_} could not be updated ({e}). "
+            f"Add `_key: '{key}'` to '{title}' by hand.",
+            err=True,
+        )
+        return False
+    return True
+
+
 def _schedule_lines(event: dict) -> list[str]:
     """Describe when and where an event takes place, one line per place."""
     lines = []
@@ -305,8 +332,9 @@ def _confirm_new_title(
         if found:
             click.echo(
                 f"The server already has '{found.pop()}' (_key {activity['_key']}), which is not "
-                "in this file. An earlier create may have been interrupted; to use that "
-                "activity, add its _key to the event.",
+                "in this file. An earlier create may have been interrupted. To use that "
+                "activity for this event, answer no and run "
+                f"`lahella push SELECTOR --id {activity['_key']}`.",
                 err=True,
             )
             _confirm("Create another one?", abort=True)
@@ -758,18 +786,13 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
     click.echo(f"Success! Created '{title}' with key {key} (status: {result.get('status')})")
     click.echo(f"View and publish at: {BASE_URL}/activities?_key={key}")
 
-    if isinstance(course, CommentedMap):
-        course.insert(0, "_key", key)
-    else:
-        course["_key"] = key
     try:
-        save_round_trip(yaml, config, file_)
+        _write_key(yaml, config, course, key, file_)
     except OSError as e:
         raise CommandError(
             f"The activity was created, but {file_} could not be updated ({e}). "
             f"Add `_key: '{key}'` to '{title}' by hand; running create again would duplicate it."
         ) from e
-    click.echo(f"Wrote _key back into {file_} so that push and pull find this activity.")
 
     try:
         problems = check_result(session, payload, {}, str(key), auth_cfg["group_id"])
@@ -793,7 +816,10 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
     show_default=True,
     help="Local events YAML file.",
 )
-@click.option("--id", "id_", help="Server _key to use for a SELECTOR that has none of its own.")
+@click.option(
+    "--id", "id_", metavar="KEY",
+    help="Link the event, which has no _key yet, to this activity on the server.",
+)
 @click.option("--dry-run", is_flag=True, help="Only show the differences.")
 @click.option("--yes", is_flag=True, help="Skip per-item confirmation.")
 @click.pass_context
@@ -815,6 +841,10 @@ def push(
     the website, so read the diff first. To copy such edits to your file
     instead, use `lahella pull`.
 
+    With --id, an event that has no _key is linked to an activity that is
+    already on the server: the event is sent there, and KEY is written into
+    your events file as its _key.
+
     Exit status: 0 = no differences or all sent, 1 = differences not sent,
     2 = errors.
     """
@@ -827,6 +857,11 @@ def push(
         if id_ and own_key(selected[0]) not in (None, id_):
             raise CommandError(
                 f"The event's own _key is {own_key(selected[0])}, not {id_}."
+            )
+        linked = next((e for e in events if id_ and own_key(e) == id_), None)
+        if linked is not None and linked is not selected[0]:
+            raise CommandError(
+                f"'{_display_title(linked)}' already has _key {id_} in {file_}."
             )
     else:
         selected = [e for e in events if own_key(e)]
@@ -873,6 +908,8 @@ def push(
         if not plan.diffs and not plan.losses:
             click.echo(f"{title}: no changes")
             unchanged.append(server_activity)
+            if not own_key(local) and not dry_run:
+                had_errors = not _link(yaml, config, local, server_key, file_)
             continue
 
         n_diffs += 1
@@ -919,6 +956,10 @@ def push(
             click.echo(f"{title}: error sending the update: {e}", err=True)
             had_errors = True
             continue
+
+        # Before the check, because the activity is the event's own even if that fails.
+        if not own_key(local) and not _link(yaml, config, local, server_key, file_):
+            had_errors = True
 
         try:
             problems = check_result(session, plan.payload, server_activity, server_key, group_id)
