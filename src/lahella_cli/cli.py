@@ -20,7 +20,7 @@ from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.error import YAMLError
 
 from . import __version__
-from .activity_diff import format_diffs, format_menu
+from .activity_diff import format_diffs, format_menu, format_question
 from .auth_helper import (
     BASE_URL,
     forget_login,
@@ -307,7 +307,11 @@ def _confirm_new_title(
                 "activity, add its _key to the event.",
                 err=True,
             )
-            click.confirm("Create another one?", abort=True)
+            _confirm("Create another one?", abort=True)
+
+
+def _confirm(question: str, abort: bool = False) -> bool:
+    return click.confirm(format_question(question, "[y/N]"), abort=abort, show_default=False)
 
 
 def _titles_only(activity: dict) -> dict:
@@ -440,7 +444,7 @@ def login(insecure_storage: bool) -> None:
 
     if is_new and not in_file:
         try:
-            if click.confirm("Save also the password there, for the next time?"):
+            if _confirm("Save also the password there, for the next time?"):
                 save_password(auth_cfg, password)
         except click.Abort:
             click.echo()  # there is nobody to ask
@@ -845,7 +849,7 @@ def push(
             click.echo(f"{title}: not sent; run without --yes to decide.", err=True)
             had_errors = True
             continue
-        if not yes and not click.confirm(f"Send these to '{title}' on the server?"):
+        if not yes and not _confirm(f"Send these to '{title}' on the server?"):
             click.echo("Skipped.")
             continue
 
@@ -1020,7 +1024,7 @@ def _choose(
         for change in changes:
             if change.group in choices:
                 click.echo(format_diffs(change.diffs, to_local=True))
-        if not yes and not click.confirm(f"Copy these to '{run.title(index)}' in {file_}?"):
+        if not yes and not _confirm(f"Copy these to '{run.title(index)}' in {file_}?"):
             choices = dict.fromkeys(choices, "skip")
     for change, new_text, others in questions:
         choices[change.group] = _choose_shared(run, change, new_text, others, shared, yes)
@@ -1281,7 +1285,7 @@ def delete(
             continue
         if is_open_on_website(activity):
             click.echo("  warning: this seems to be open on the website", err=True)
-        if not click.confirm("Unpublish this?" if unpublish else "Delete this for good?"):
+        if not _confirm("Unpublish this?" if unpublish else "Delete this for good?"):
             click.echo("Skipped.")
             continue
 

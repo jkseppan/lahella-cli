@@ -7,7 +7,7 @@ import pytest
 from conftest import run
 from ruamel.yaml import YAML
 
-from lahella_cli.activity_diff import FieldDiff, format_diffs, format_menu
+from lahella_cli.activity_diff import FieldDiff, format_diffs, format_menu, format_question
 
 FILE = """\
 defaults:
@@ -254,6 +254,13 @@ def test_menu_stands_out():
     choices = {"c": "change it", "s": "skip"}
     assert format_menu(choices, color=False) == "    c  change it\n    s  skip"
     assert "\033[1m\033[35mc\033[0m  \033[1mchange it\033[0m" in format_menu(choices, color=True)
+
+
+def test_questions_stand_out():
+    assert format_question("Copy?", "[y/N]", color=False) == "Copy? [y/N]"
+    assert format_question("Copy?", "[y/N]", color=True) == (
+        "\033[1mCopy?\033[0m \033[1m\033[35m[y/N]\033[0m"
+    )
 
 
 def test_direction():

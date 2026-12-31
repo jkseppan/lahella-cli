@@ -285,6 +285,12 @@ def format_menu(choices: dict[str, str], color: bool | None = None) -> str:
     )
 
 
+def format_question(text: str, keys: str, color: bool | None = None) -> str:
+    """A question in the style of the menu."""
+    enabled = _should_use_color(color)
+    return f"{_colorize(text, _BOLD, enabled)} {_colorize(keys, _BOLD + _MAGENTA, enabled)}"
+
+
 def format_diffs(
     diffs: list[FieldDiff], color: bool | None = None, *, to_local: bool = False
 ) -> str:
