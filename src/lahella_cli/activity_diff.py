@@ -249,6 +249,7 @@ _BOLD = "\033[1m"
 _CYAN = "\033[36m"
 _GREEN = "\033[32m"
 _RED = "\033[31m"
+_MAGENTA = "\033[35m"
 
 # In texts longer than this it is hard to spot a change, so only the changed
 # words are marked instead of showing both versions.
@@ -273,6 +274,15 @@ def _colorize(text: str, code: str, enabled: bool) -> str:
     if not enabled or not code:
         return text
     return f"{code}{text}{_RESET}"
+
+
+def format_menu(choices: dict[str, str], color: bool | None = None) -> str:
+    """List the keys that can be pressed, in a colour that the diffs do not use."""
+    enabled = _should_use_color(color)
+    return "\n".join(
+        f"    {_colorize(key, _BOLD + _MAGENTA, enabled)}  {_colorize(text, _BOLD, enabled)}"
+        for key, text in choices.items()
+    )
 
 
 def format_diffs(

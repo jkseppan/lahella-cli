@@ -20,7 +20,7 @@ from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.error import YAMLError
 
 from . import __version__
-from .activity_diff import format_diffs
+from .activity_diff import format_diffs, format_menu
 from .auth_helper import (
     BASE_URL,
     forget_login,
@@ -1038,14 +1038,14 @@ def _choose_shared(
     click.echo(format_diffs(change.diffs, to_local=True))
     if change.group.startswith(REWRITE):
         click.echo(
-            "  This text is a list of parts, but the edit cannot be divided between them.\n"
-            "    o  replace the whole list with the text of the website\n"
-            "    s  skip, and edit the file by hand"
+            "  This text is a list of parts, but the edit cannot be divided between them."
         )
         if yes or shared:
             return "copy" if shared == "copy" else "skip"
-        answer = click.prompt("Choose", type=click.Choice(["o", "s"]))
-        return "copy" if answer == "o" else "skip"
+        return _ask({
+            "o": "replace the whole list with the text of the website",
+            "s": "skip, and edit the file by hand",
+        })
 
     name = f"*{change.group}"
     if new_text:
@@ -1063,13 +1063,15 @@ def _choose_shared(
             click.echo("  Left alone; use --shared=change or --shared=copy.")
         return shared or "skip"
 
-    choices = ["o", "s"]
+    choices = {"o": f"only this event: replace {name} with a copy", "s": "skip"}
     if new_text:
-        choices.insert(0, "c")
-        click.echo(f"    c  change {name} for all of them")
-    click.echo(f"    o  only this event: replace {name} with a copy")
-    click.echo("    s  skip")
-    answer = click.prompt("Choose", type=click.Choice(choices))
+        choices = {"c": f"change {name} for all of them", **choices}
+    return _ask(choices)
+
+
+def _ask(choices: dict[str, str]) -> str:
+    click.echo(format_menu(choices))
+    answer = click.prompt("Choose", type=click.Choice(list(choices)))
     return {"c": "change", "o": "copy", "s": "skip"}[answer]
 
 
