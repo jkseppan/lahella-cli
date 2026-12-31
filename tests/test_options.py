@@ -3,17 +3,20 @@
 import copy
 import json
 import os
+import subprocess
 import time
 from datetime import date
 
 import httpx2
 import pytest
 from click.testing import CliRunner
-from conftest import METADATA
+from conftest import METADATA, run
 from jsonschema import Draft7Validator
+from ruamel.yaml import YAML
 
 from lahella_cli import options
 from lahella_cli.cli import cli
+from lahella_cli.editor_schema import SCHEMA_FILE
 from lahella_cli.example import example_events
 from lahella_cli.options import OptionsUnavailableError, load_options
 from lahella_cli.validate import SCHEMA
@@ -117,6 +120,70 @@ def test_schema_command(tmp_path):
     schema = json.loads(path.read_text())
     Draft7Validator.check_schema(schema)
     assert "ht_urheilu" in schema["$defs"]["theme"]["enum"]
+
+
+def codes(path):
+    return json.loads(path.read_text())["$defs"]["theme"].get("enum")
+
+
+def test_init_writes_a_schema(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    CliRunner().invoke(cli, ["init"], input="a@example.com\n1\n")
+    assert "ht_urheilu" in codes(tmp_path / SCHEMA_FILE)
+    text = (tmp_path / "example.yaml").read_text()
+    assert text.startswith(f"# yaml-language-server: $schema={SCHEMA_FILE}\n")
+    config = YAML(typ="safe").load(text)
+    schema = json.loads((tmp_path / SCHEMA_FILE).read_text())
+    assert not list(Draft7Validator(schema).iter_errors(config))
+    config["events"][0]["categories"]["themes"] = ["ht_urheily"]
+    assert list(Draft7Validator(schema).iter_errors(config))
+
+
+def test_schema_without_a_connection(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(options, "_download", fail)
+    result = CliRunner().invoke(cli, ["init"], input="a@example.com\n1\n")
+    assert result.exit_code == 0
+    assert "adds them later" in result.output
+    assert codes(tmp_path / SCHEMA_FILE) is None
+
+    # What there is stays until there is something better.
+    validate = ["validate", "--file", "example.yaml"]
+    CliRunner().invoke(cli, validate)
+    assert codes(tmp_path / SCHEMA_FILE) is None
+    monkeypatch.setattr(options, "_download", lambda: METADATA)
+    CliRunner().invoke(cli, validate)
+    assert "ht_urheilu" in codes(tmp_path / SCHEMA_FILE)
+    before = (tmp_path / SCHEMA_FILE).stat().st_mtime_ns
+    CliRunner().invoke(cli, validate)
+    assert (tmp_path / SCHEMA_FILE).stat().st_mtime_ns == before
+
+
+def test_schema_is_not_added_to_other_folders(tmp_path):
+    (tmp_path / "events.yaml").write_text(example_events(date.today()))
+    CliRunner().invoke(cli, ["validate", "--file", str(tmp_path / "events.yaml")])
+    assert not (tmp_path / SCHEMA_FILE).exists()
+
+
+@pytest.mark.parametrize("in_git", [True, False])
+def test_download_writes_a_schema(server, tmp_path, in_git):
+    folder = tmp_path / "lists"
+    folder.mkdir()
+    if in_git:
+        subprocess.run(["git", "init", "-q", folder], check=True)
+    run("download", "-o", str(folder / "events.yaml"))
+    lines = (folder / "events.yaml").read_text().splitlines()
+    assert lines[:2] == [
+        f"# yaml-language-server: $schema={SCHEMA_FILE}", f"$schema: {SCHEMA_FILE}"
+    ]
+    assert "ht_urheilu" in codes(folder / SCHEMA_FILE)
+    ignored = folder / ".gitignore"
+    assert ignored.exists() == in_git
+    if in_git:
+        assert ignored.read_text() == f"{SCHEMA_FILE}\n"
+    assert "https://" in run("download").stdout.splitlines()[0]
+    run("download", "--format", "json", "-o", str(tmp_path / "x.json"))
+    assert not (tmp_path / SCHEMA_FILE).exists()
 
 
 def test_lists_are_not_part_of_the_package():

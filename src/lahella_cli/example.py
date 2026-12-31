@@ -2,7 +2,7 @@
 
 from datetime import date, timedelta
 
-from .download_activities import SCHEMA_URL
+from .editor_schema import SCHEMA_FILE
 
 _TEMPLATE = """\
 # yaml-language-server: $schema={schema}
@@ -67,7 +67,7 @@ def example_events(today: date) -> str:
     """A valid events file with one event, on Tuesdays from about a month from now."""
     start = today + timedelta(days=28 + (1 - today.weekday()) % 7)
     return _TEMPLATE.format(
-        schema=SCHEMA_URL,
+        schema=SCHEMA_FILE,
         start=start,
         end=start + timedelta(weeks=12),
         cancelled=start + timedelta(weeks=5),

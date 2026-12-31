@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Lähellä.fi activities",
-  "description": "Reverse engineered schema for managing hobbies on lahella.fi",
+  "description": "The events file of lahella-cli",
   "type": "object",
   "required": [
     "events"
@@ -25,7 +25,7 @@
   "$defs": {
     "localizedText": {
       "type": "object",
-      "description": "Localized text. Values can be plain text or HTML (see richTextHtml for supported tags)",
+      "description": "Plain text in one or more languages.",
       "properties": {
         "fi": {
           "type": "string"
@@ -42,7 +42,7 @@
     },
     "composedText": {
       "type": "object",
-      "description": "Localized HTML text. A text can also be a list of parts, which are joined with nothing in between; use anchors to share parts between events.",
+      "description": "HTML text in one or more languages. All text should be in <p> tags or in <ul>/<ol> lists with <li> items; <strong>, <em>, <u> and <a href=\"...\"> are also supported. A text can also be a list of parts, which are joined with nothing in between; use anchors to share parts between events.",
       "properties": {
         "fi": {
           "$ref": "#/$defs/textParts"
@@ -66,10 +66,6 @@
       "items": {
         "$ref": "#/$defs/textParts"
       }
-    },
-    "richTextHtml": {
-      "type": "string",
-      "description": "HTML rich text. Supported tags: <p dir=\"ltr\">, <strong> (bold), <em> (italic), <u> (underline), <a href=\"...\" rel=\"noopener noreferrer nofollow\"> (links), <ul>/<ol>/<li> (lists, can be nested). All text must be wrapped in <p> tags. Empty paragraph: <p></p>"
     },
     "coordinates": {
       "type": "array",
@@ -190,7 +186,7 @@
           "items": {
             "$ref": "#/$defs/weeklySchedule"
           },
-          "description": "Day-specific times for recurring events (event_type 2 or 4)",
+          "description": "Weekdays and times of a weekly activity",
           "minItems": 1
         },
         "exclude": {
@@ -205,7 +201,7 @@
         "date": {
           "type": "string",
           "format": "date",
-          "description": "One-off event date (YYYY-MM-DD). Use with start_time/end_time; server event type 1",
+          "description": "One-off event date (YYYY-MM-DD). Use with start_time and end_time.",
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
         },
         "start_time": {
@@ -272,7 +268,7 @@
         "www",
         "email"
       ],
-      "description": "place=physical location, online=virtual/web, phone=phone-based, hybrid=combination"
+      "description": "place=physical location, online=on the web, phone=by phone"
     },
     "location": {
       "type": "object",

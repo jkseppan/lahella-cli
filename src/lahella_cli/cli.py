@@ -47,6 +47,7 @@ from .download_activities import (
     list_activities,
     report_surprises,
 )
+from .editor_schema import SCHEMA_FILE, refresh_schema, schema_text
 from .example import example_events
 from .field_mapping import LOCALES, normalize_text
 from .images import PendingImage, pending_image
@@ -70,7 +71,7 @@ from .push import (
     is_open_on_website,
 )
 from .update_payload import build_payload, plan_update, problems_after_sending
-from .validate import SCHEMA, check_document, describe_schedule, new_problems, validate_event
+from .validate import check_document, describe_schedule, new_problems, validate_event
 from .yaml_file import (
     RoundTripYAML,
     dump_to_string,
@@ -237,10 +238,10 @@ def _show_problems(title: str, errors: list[str], warnings: list[str]) -> None:
             click.echo(f"{title}: {label}: {message}", err=True)
 
 
-def _load_options() -> Options | None:
+def _load_options(file_: Path) -> Options | None:
     """Get the lists of themes and so on, or None (with a warning) if that fails."""
     try:
-        return load_options()
+        options = load_options()
     except OptionsUnavailableError as e:
         click.echo(
             f"warning: could not fetch the options from Lähellä.fi ({e}), so themes, regions "
@@ -248,11 +249,16 @@ def _load_options() -> Options | None:
             err=True,
         )
         return None
+    try:
+        refresh_schema(file_.parent, options)
+    except (OSError, UnicodeDecodeError) as e:
+        click.echo(f"warning: could not update {SCHEMA_FILE}: {e}", err=True)
+    return options
 
 
-def _check_or_abort(event: dict) -> None:
+def _check_or_abort(event: dict, file_: Path) -> None:
     """Validate an event before creating it."""
-    report = validate_event(event, _load_options())
+    report = validate_event(event, _load_options(file_))
     _show_problems(_display_title(event), report.errors, report.warnings)
     if report.errors:
         raise click.ClickException("Fix the errors above first; nothing was sent.")
@@ -340,27 +346,41 @@ def cli() -> None:
     """Manage Lähellä.fi activity listings from YAML files."""
 
 
-def _is_ignored(name: str) -> bool:
-    """Whether git ignores a file already, for example through a folder above this one."""
+def _git_succeeds(folder: Path, *args: str) -> bool:
     try:
-        result = subprocess.run(["git", "check-ignore", "-q", name], capture_output=True)
+        result = subprocess.run(["git", *args], cwd=folder, capture_output=True)
     except OSError:  # there is no git
         return False
     return result.returncode == 0
 
 
-def _ignore_credentials() -> None:
-    """Keep the credentials out of git; the event files are meant to live there."""
-    gitignore = Path(".gitignore")
+def _ignore(folder: Path, *names: str) -> None:
+    """Keep files out of git, unless it ignores them already, maybe because of a folder above."""
+    gitignore = folder / ".gitignore"
     lines = gitignore.read_text(encoding="utf-8").splitlines() if gitignore.exists() else []
     missing = [
         name
-        for name in (str(AUTH_FILE), f"{AUTH_FILE}.lock")
-        if name not in lines and not _is_ignored(name)
+        for name in names
+        if name not in lines and not _git_succeeds(folder, "check-ignore", "-q", name)
     ]
     if missing:
         write_atomic(gitignore, "\n".join([*lines, *missing]) + "\n")
-        click.echo(f"Added {', '.join(missing)} to .gitignore")
+        click.echo(f"Added {', '.join(missing)} to {gitignore}", err=True)
+
+
+def _write_schema(folder: Path) -> None:
+    """Write the schema that the events file refers to."""
+    try:
+        options = load_options()
+    except OptionsUnavailableError as e:
+        options = None
+        click.echo(
+            f"warning: could not fetch the options from Lähellä.fi ({e}), so {SCHEMA_FILE} "
+            "has no themes, regions or other codes; `lahella validate` adds them later",
+            err=True,
+        )
+    write_atomic(folder / SCHEMA_FILE, schema_text(options))
+    click.echo(f"Wrote {folder / SCHEMA_FILE}", err=True)
 
 
 @cli.command()
@@ -381,7 +401,10 @@ def init() -> None:
     write_atomic(AUTH_FILE, dump_to_string(yaml, {"auth": auth}), private=True)
     click.echo(f"Wrote {AUTH_FILE}")
 
-    _ignore_credentials()
+    # The event files are meant to live in git, but not the credentials, or the
+    # codes of Lähellä.fi.
+    _ignore(Path(), str(AUTH_FILE), f"{AUTH_FILE}.lock", SCHEMA_FILE)
+    _write_schema(Path())
 
     if EXAMPLE_FILE.exists():
         click.echo(f"{EXAMPLE_FILE} already exists; leaving it untouched.")
@@ -536,11 +559,17 @@ def download(output: Path | None, fmt: str, templates: Path, force: bool, id_: s
 
     if fmt == "json":
         text = json.dumps(activities, indent=2, ensure_ascii=False)
+    elif output:
+        text = build_yaml_document(activities, templates, SCHEMA_FILE)
     else:
         text = build_yaml_document(activities, templates)
 
     if output:
         write_atomic(output, text)
+        if fmt == "yaml":
+            if _git_succeeds(output.parent, "rev-parse", "--is-inside-work-tree"):
+                _ignore(output.parent, SCHEMA_FILE)
+            _write_schema(output.parent)
         click.echo(f"Wrote {len(activities)} activities to {output}", err=True)
     else:
         click.echo(text)
@@ -566,7 +595,7 @@ def validate(ctx: click.Context, selector: str | None, file_: Path, strict: bool
     """
     _yaml, _config, events = _load_events_config(file_)
     selected = [resolve_event(events, selector)] if selector else events
-    options = _load_options()
+    options = _load_options(file_)
     n_errors = 0
     n_warnings = 0 if options else 1
     for event in selected:
@@ -634,12 +663,13 @@ def options_cmd(kind: str | None, search: str | None) -> None:
 def schema_cmd(output: Path | None) -> None:
     """Write a JSON schema for completion in an editor.
 
-    It includes all the codes that Lähellä.fi offers at the moment.
+    It includes all the codes that Lähellä.fi offers at the moment. `init`
+    and `download -o` write it already, as lahella-schema.json.
 
-    To use it, start the events file with
+    To use it with another events file, start that file with
     `# yaml-language-server: $schema=FILE`.
     """
-    text = json.dumps(_fresh_options().add_to(SCHEMA), indent=2, ensure_ascii=False) + "\n"
+    text = schema_text(_fresh_options())
     if output:
         write_atomic(output, text)
         click.echo(f"Wrote {output}")
@@ -673,7 +703,7 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
             f"'{title}' already exists on the server (_key {own_key(course)}). "
             "Use `lahella push` to update it, or delete the _key to create another copy."
         )
-    _check_or_abort(course)
+    _check_or_abort(course, file_)
     image = _find_image(course, file_)
 
     if dry_run:
@@ -795,7 +825,7 @@ def push(
     n_sent = 0
     had_errors = False
     unchanged: list[dict] = []
-    options = _load_options()
+    options = _load_options(file_)
 
     for local in selected:
         title = _display_title(local)

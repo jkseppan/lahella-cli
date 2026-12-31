@@ -509,8 +509,8 @@ def _quote_times(obj):
     return obj
 
 
-def build_yaml_document(activities: list, templates: Path) -> str:
-    """Convert activities to a YAML document string (matching events.yaml schema)."""
+def build_yaml_document(activities: list, templates: Path, schema: str = SCHEMA_URL) -> str:
+    """Convert activities to an events file, with a link to a schema for editors."""
     events = [_quote_times(convert_activity_to_yaml_schema(a)) for a in activities]
     matcher = TemplateMatcher(templates)
     defaults, processed_events = apply_template_matching(events, matcher)
@@ -521,7 +521,8 @@ def build_yaml_document(activities: list, templates: Path) -> str:
     yaml.indent(mapping=2, sequence=4, offset=2)
 
     result = CommentedMap()
-    result["$schema"] = SCHEMA_URL
+    result["$schema"] = schema
+    result.yaml_set_start_comment(f"yaml-language-server: $schema={schema}")
     result["defaults"] = defaults
     result[matcher.events_key] = processed_events
     text = dump_to_string(yaml, result)

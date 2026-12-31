@@ -720,7 +720,9 @@ def test_init_protects_credentials(tmp_path, monkeypatch):
     CliRunner().invoke(cli, ["init"], input="a@example.com\n1\n")
     if os.name == "posix":
         assert stat.S_IMODE((tmp_path / "auth.yaml").stat().st_mode) == 0o600
-    assert (tmp_path / ".gitignore").read_text() == "*.log\nauth.yaml\nauth.yaml.lock\n"
+    assert (tmp_path / ".gitignore").read_text().split() == [
+        "*.log", "auth.yaml", "auth.yaml.lock", "lahella-schema.json"
+    ]
     assert run("validate", "--strict", "--file", "example.yaml").output.endswith(
         "1 event(s), 0 error(s), 0 warning(s)\n"
     )
@@ -729,7 +731,7 @@ def test_init_protects_credentials(tmp_path, monkeypatch):
 
 def test_init_adds_only_what_git_does_not_ignore_yet(tmp_path, monkeypatch):
     subprocess.run(["git", "init", "-q", tmp_path], check=True)
-    (tmp_path / ".gitignore").write_text("auth.*\n")
+    (tmp_path / ".gitignore").write_text("auth.*\n*schema.json\n")
     folder = tmp_path / "lahella"
     folder.mkdir()
     monkeypatch.chdir(folder)
