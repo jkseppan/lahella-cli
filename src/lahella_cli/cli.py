@@ -66,6 +66,13 @@ from .pull import (
     plain_events,
     pull_event,
 )
+from .skill_install import (
+    SKILL_NAME,
+    SKILLS_DIRS,
+    Assistant,
+    SkillDiffersError,
+    install_skill,
+)
 from .push import (
     ChangedMeanwhileError,
     apply_plan,
@@ -457,7 +464,8 @@ def init() -> None:
     click.echo(
         "\nNext: run `lahella login`. If you already have listings, get them with\n"
         f"`lahella download -o {EVENTS_FILE}`. Otherwise copy {EXAMPLE_FILE} to {EVENTS_FILE}\n"
-        "and edit it."
+        "and edit it. To let an AI assistant do the editing, give it the instructions\n"
+        "with `lahella install-skill`."
     )
 
 
@@ -535,7 +543,7 @@ def logout() -> None:
 
 @cli.command()
 def auth() -> None:
-    """Test authentication, refreshing tokens if they have expired."""
+    """Test the login, renewing it if it has expired."""
     click.echo("Testing authentication...", err=True)
     session = get_authenticated_session(auto_refresh=True)
     response = session.get(f"{BASE_URL}/v1/activities", params={"limit": 1})
@@ -1494,6 +1502,64 @@ def delete(
         click.echo(f"\nDeleted and checked: {len(deleted.keys() - left)}")
 
     _exit(ctx, exit_code(len(keys), n_done, had_errors))
+
+
+@cli.command("install-skill")
+@click.option("--claude", is_flag=True, help="Only into .claude/skills, for Claude Code.")
+@click.option(
+    "--agents", is_flag=True, help="Only into .agents/skills, for Codex and other assistants."
+)
+@click.option(
+    "--force", is_flag=True, help="Replace files of the skill that differ from this version."
+)
+@click.pass_context
+def install_skill_command(ctx: click.Context, claude: bool, agents: bool, force: bool) -> None:
+    """Give an AI assistant the instructions for this tool.
+
+    Copies the skill "lahella-listings" from this version of lahella-cli into
+    the current folder: into .claude/skills, where Claude Code looks for
+    skills, and into .agents/skills, where Codex and other assistants look.
+    With --claude or --agents, only into that one. The skill tells an
+    assistant how to maintain your listings with `lahella`: the workflows,
+    the format of the events file, and what to leave to you.
+
+    Run this in the folder that has your events file, and start the assistant
+    there. Needs no login.
+
+    After upgrading lahella-cli, run it again with --force to get the new
+    version of the skill. Without --force, files of the skill that differ
+    from this version are left as they are, in case you changed them. Other
+    files in the folder are never touched.
+    """
+    wanted: dict[Assistant, bool] = {"claude": claude, "agents": agents}
+    had_errors = False
+    for name in [n for n in SKILLS_DIRS if wanted[n]] or list(SKILLS_DIRS):
+        folder = SKILLS_DIRS[name] / SKILL_NAME
+        shown = folder.as_posix()
+        try:
+            result = install_skill(folder, force=force)
+        except SkillDiffersError as e:
+            verb = "differs" if len(e.names) == 1 else "differ"
+            click.echo(
+                f"{shown}: not changed, because {', '.join(e.names)} {verb} from this "
+                "version of the skill. Run with --force to replace.",
+                err=True,
+            )
+            had_errors = True
+            continue
+        if result.replaced:
+            click.echo(f"Updated the skill in {shown}: {', '.join(result.written)}.")
+        elif result.written:
+            click.echo(f"Installed the skill in {shown}.")
+        else:
+            click.echo(f"{shown} is up to date.")
+        if result.extra:
+            click.echo(
+                f"Note: {shown} also has {', '.join(result.extra)}, "
+                "not part of the skill and left alone.",
+                err=True,
+            )
+    _exit(ctx, 2 if had_errors else 0)
 
 
 def _report_unmatched(session: httpx2.Client, group_id: str, events: list[dict]) -> None:

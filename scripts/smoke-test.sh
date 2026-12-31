@@ -14,3 +14,6 @@ printf 'nobody@example.com\n1\n' | lahella init
 lahella validate --file example.yaml
 lahella create 1 --file example.yaml --dry-run > payload.json
 grep -q '"traits"' payload.json
+lahella install-skill
+test -s .claude/skills/lahella-listings/SKILL.md
+test -s .agents/skills/lahella-listings/SKILL.md
