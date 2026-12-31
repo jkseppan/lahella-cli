@@ -50,9 +50,16 @@ def _rejoin_alias_comments(text: str, source: str) -> str:
     comments = {
         (m[1].strip(), m[3]): m[2] for m in re.finditer(r"(?m)^(.*\*[\w.-]+)([ \t]+)(#.*)$", source)
     }
+    # The alias can have been replaced by a value.
+    moved = {comment: space for (_, comment), space in comments.items()}
+    for line in source.split("\n"):
+        moved.pop(line.strip(), None)
+    has_value = re.compile(r"\s*(- |[\w.-]+: )+[^\s|>#]")
     result: list[str] = []
     for line in text.split("\n"):
         space = comments.get((result[-1].strip(), line.strip())) if result else None
+        if result and not space and has_value.match(result[-1]):
+            space = moved.get(line.strip())
         if space:
             result[-1] += space + line.strip()
         else:

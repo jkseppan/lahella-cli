@@ -91,7 +91,7 @@ def changed_lines(before, after):
 def pull(path, *args):
     """Pull everything; returns the lines that went away and those that are new."""
     before = path.read_text()
-    run("pull", "--yes", *args)
+    run("pull", "--yes", "--shared=copy", *args)
     run("validate")
     after = path.read_text()
     assert run("push", "--dry-run").output.count("no changes") == 2

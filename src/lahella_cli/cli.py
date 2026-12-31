@@ -51,7 +51,17 @@ from .example import example_events
 from .field_mapping import LOCALES, normalize_text
 from .images import PendingImage, pending_image
 from .options import NAMES, Options, OptionsUnavailableError, load_options
-from .pull import describe_parts, differences, is_composed, pull_event
+from .pull import (
+    OWN,
+    REWRITE,
+    Change,
+    change_shared,
+    differences,
+    events_that_differ,
+    find_changes,
+    plain_events,
+    pull_event,
+)
 from .push import (
     ChangedMeanwhileError,
     apply_plan,
@@ -883,24 +893,213 @@ def push(
     _exit(ctx, exit_code(n_diffs, n_sent, had_errors))
 
 
+class _Pull:
+    """
+    The state of one pull.
+
+    After a change to a shared text, the other events that use it look as if
+    they had been edited on the website, although it is the file that is
+    newer. So every event is also compared with the file as it was at first.
+    """
+
+    def __init__(self, text: str, events: list[dict], session: httpx2.Client, group_id: str):
+        self.text = self.original = text
+        self.events = events
+        self.session = session
+        self.group_id = group_id
+        self.to_push: set[int] = set()
+        self._activities: dict[int, dict] = {}
+
+    def activity(self, index: int) -> dict:
+        if index not in self._activities:
+            key = str(own_key(self.events[index]))
+            self._activities[index] = fetch_own_activity(self.session, key, self.group_id)
+        return self._activities[index]
+
+    def title(self, index: int) -> str:
+        return _display_title(self.events[index])
+
+    def differs(self, index: int, text: str) -> bool:
+        return bool(differences(plain_events(text)[index], self.activity(index), self.group_id))
+
+    def changes(self, index: int) -> list[Change]:
+        """What somebody has edited on the website."""
+        if not self.differs(index, self.original):
+            return []
+        found = find_changes(self.text, index, self.activity(index), self.group_id)
+        caused_here = self._caused_here(found, index)
+        return [change for change in found if change.group not in caused_here]
+
+    def _caused_here(self, found: list[Change], index: int) -> set[str]:
+        if self.text == self.original or not found:
+            return set()
+        before = find_changes(self.original, index, self.activity(index), self.group_id)
+        now, then = ({change.group for change in changes} for changes in (found, before))
+        caused = now - then
+        if OWN in then - now or (then and any(group.startswith(REWRITE) for group in caused)):
+            raise ValueError(
+                "this event has edits of its own next to a shared value that you just changed; "
+                "edit it by hand"
+            )
+        return caused
+
+    def apply(self, index: int, shared: list[str], leave: set[str]) -> str:
+        """The file with an event's changes, made in the given shared values or in copies."""
+        activity = self.activity(index)
+        text = self.text
+        for anchor in shared:
+            text = change_shared(text, index, activity, self.group_id, anchor)
+        found = find_changes(text, index, activity, self.group_id)
+        return pull_event(
+            text, index, activity, self.group_id, leave | self._caused_here(found, index)
+        )
+
+    def other_events(self, index: int, anchor: str) -> tuple[str | None, dict[int, str]]:
+        """
+        Find out what changing a shared value would do.
+
+        Returns the new text, or None if the value cannot be changed, and the
+        other events that would change, with what the website has for them.
+        """
+        try:
+            text = change_shared(self.text, index, self.activity(index), self.group_id, anchor)
+        except ValueError:
+            return None, {}
+        return text, {
+            i: self._state(i, anchor, text)
+            for i in events_that_differ(self.text, text)
+            if i != index
+        }
+
+    def _state(self, index: int, anchor: str, new_text: str) -> str:
+        if not own_key(self.events[index]):
+            return NOT_THERE
+        try:
+            activity = self.activity(index)
+
+            def is_edited(text: str) -> bool:
+                found = find_changes(text, index, activity, self.group_id)
+                return any(change.group == anchor for change in found)
+
+            if not is_edited(self.text):
+                return AS_IN_FILE
+            if self.text != self.original and not is_edited(self.original):
+                return OUTDATED
+            return DIFFERENT if is_edited(new_text) else SAME_EDIT
+        except Exception:  # the question can be asked without knowing this
+            return UNKNOWN
+
+
+SAME_EDIT = "the same edit"
+AS_IN_FILE = "the text in your file, without this edit"
+DIFFERENT = "a different edit"
+OUTDATED = "the old text, because your last change is not there yet"
+NOT_THERE = "nothing, because it has no _key"
+UNKNOWN = "could not be checked"
+
+
+def _choose(
+    run: _Pull, index: int, changes: list[Change], file_: Path, shared: str | None, yes: bool
+) -> dict[str, str]:
+    """Show the changes of an event, and get "change", "copy" or "skip" for each group."""
+    choices = {}
+    questions = []
+    for change in changes:
+        if change.group != OWN and not change.group.startswith(REWRITE):
+            new_text, others = run.other_events(index, change.group)
+            if new_text and not others:
+                choices[change.group] = "change"  # in place, because nobody else uses it
+                continue
+            questions.append((change, new_text, others))
+        elif change.group == OWN:
+            choices[OWN] = "copy"
+        else:
+            questions.append((change, None, {}))
+
+    if choices:
+        for change in changes:
+            if change.group in choices:
+                click.echo(format_diffs(change.diffs, to_local=True))
+        if not yes and not click.confirm(f"Copy these to '{run.title(index)}' in {file_}?"):
+            choices = dict.fromkeys(choices, "skip")
+    for change, new_text, others in questions:
+        choices[change.group] = _choose_shared(run, change, new_text, others, shared, yes)
+    return choices
+
+
+def _choose_shared(
+    run: _Pull,
+    change: Change,
+    new_text: str | None,
+    others: dict[int, str],
+    shared: str | None,
+    yes: bool,
+) -> str:
+    click.echo(format_diffs(change.diffs, to_local=True))
+    if change.group.startswith(REWRITE):
+        click.echo(
+            "  This text is a list of parts, but the edit cannot be divided between them.\n"
+            "    o  replace the whole list with the text of the website\n"
+            "    s  skip, and edit the file by hand"
+        )
+        if yes or shared:
+            return "copy" if shared == "copy" else "skip"
+        answer = click.prompt("Choose", type=click.Choice(["o", "s"]))
+        return "copy" if answer == "o" else "skip"
+
+    name = f"*{change.group}"
+    if new_text:
+        click.echo(f"  This is in {name}, which {len(others)} other event(s) use. The website has:")
+        for i, state in others.items():
+            click.echo(f"    - {run.title(i)}: {state}")
+    else:
+        click.echo(f"  This is in {name}, which is used in several places.")
+
+    if yes or shared:
+        if shared == "change" and (not new_text or DIFFERENT in others.values()):
+            click.echo(f"  Left alone: {name} cannot be changed without asking you.")
+            return "skip"
+        if not shared:
+            click.echo("  Left alone; use --shared=change or --shared=copy.")
+        return shared or "skip"
+
+    choices = ["o", "s"]
+    if new_text:
+        choices.insert(0, "c")
+        click.echo(f"    c  change {name} for all of them")
+    click.echo(f"    o  only this event: replace {name} with a copy")
+    click.echo("    s  skip")
+    answer = click.prompt("Choose", type=click.Choice(choices))
+    return {"c": "change", "o": "copy", "s": "skip"}[answer]
+
+
 @cli.command()
 @click.argument("selector", required=False)
 @click.option(
     "--file", "file_",
-    type=click.Path(path_type=Path),
+    type=click.Path(exists=True, path_type=Path),
     default=EVENTS_FILE,
     show_default=True,
     help="Local events YAML file.",
 )
 @click.option("--yes", is_flag=True, help="Skip per-item confirmation.")
+@click.option(
+    "--shared",
+    type=click.Choice(["change", "copy"]),
+    help="What to do with edits in shared values, instead of asking.",
+)
 @click.pass_context
-def pull(ctx: click.Context, selector: str | None, file_: Path, yes: bool) -> None:
+def pull(
+    ctx: click.Context, selector: str | None, file_: Path, yes: bool, shared: str | None
+) -> None:
     """Copy edits made on the website to your events file.
 
     With no SELECTOR, every event that has a _key is compared. Only the fields
-    that differ are written; the rest of the file stays as it is. An event that
-    shares a changed text with others through an anchor gets its own copy.
-    Texts that are lists of parts are only compared; edit those by hand.
+    that differ are written; the rest of the file stays as it is.
+
+    If an edit is in something that other events use too through an anchor,
+    you can change it for all of them, or give this event its own copy. After
+    a change for all, run `lahella push` to send it to the others.
 
     This replaces your LOCAL values, also those that you have edited but not
     sent yet, so read the diff first. Nothing is sent to the server.
@@ -920,7 +1119,7 @@ def pull(ctx: click.Context, selector: str | None, file_: Path, yes: bool) -> No
 
     group_id = load_auth_config()["group_id"]
     session = get_authenticated_session(auto_refresh=True)
-    text = yaml.text or ""
+    run = _Pull(yaml.text or "", events, session, group_id)
     n_diffs = 0
     n_copied = 0
     had_errors = False
@@ -929,20 +1128,20 @@ def pull(ctx: click.Context, selector: str | None, file_: Path, yes: bool) -> No
         title = _display_title(event)
         index = next(i for i, e in enumerate(events) if e is event)
         try:
-            activity = fetch_own_activity(session, str(own_key(event)), group_id)
-            diffs = differences(event, activity, group_id)
-            if not diffs:
+            changes = run.changes(index)
+            if not changes:
                 click.echo(f"{title}: no changes")
                 continue
-            new_text = pull_event(text, index, activity, group_id)
+            run.apply(index, [], set())  # to fail before asking anything
         except Exception as e:  # report and continue
             click.echo(f"{title}: error - {e}", err=True)
             had_errors = True
             continue
 
         n_diffs += 1
-        click.echo(f"\n{title}: {len(diffs)} change(s) (server → local)")
-        click.echo(format_diffs(diffs, to_local=True))
+        activity = run.activity(index)
+        n_changes = sum(len(change.diffs) for change in changes)
+        click.echo(f"\n{title}: {n_changes} change(s) (server → local)")
         report_surprises([activity])
         if is_open_on_website(activity):
             click.echo(
@@ -950,30 +1149,51 @@ def pull(ctx: click.Context, selector: str | None, file_: Path, yes: bool) -> No
                 "itself, so the texts may be unfinished.",
                 err=True,
             )
-        manual = [d for d in diffs if is_composed(event, d.path)]
-        for diff in manual:
-            click.echo(
-                f"  {diff.path} is put together from parts, so edit it by hand: "
-                f"{describe_parts(event, diff.path, diff.server_value or '')}."
-            )
-        if len(manual) == len(diffs):
-            continue
-        if manual:
-            click.echo("  The other changes can be copied.")
-        if not yes and not click.confirm(f"Copy these to '{title}' in {file_}?"):
+
+        choices = _choose(run, index, changes, file_, shared, yes)
+        skipped = {group for group, choice in choices.items() if choice == "skip"}
+        if len(skipped) == len(choices):
             click.echo("Skipped.")
             continue
+
+        to_change = [group for group, choice in choices.items() if choice == "change"]
         try:
-            replace_text(file_, text, new_text)
+            new_text = run.apply(index, to_change, skipped)
+        except ValueError as e:
+            click.echo(f"{title}: error - {e}", err=True)
+            had_errors = True
+            continue
+        try:
+            replace_text(file_, run.text, new_text)
         except OSError as e:
             raise click.ClickException(f"Not saved: {e}. Run pull again.") from e
-        text = new_text
-        n_copied += not manual
+        run.to_push |= set(events_that_differ(run.text, new_text)) - {index}
+        run.text = new_text
+        n_copied += not skipped
         click.echo(f"Saved in {file_}.")
 
+    _remind_to_push(run)
     if not selector:
         _report_unmatched(session, group_id, events)
     _exit(ctx, exit_code(n_diffs, n_copied, had_errors))
+
+
+def _remind_to_push(run: _Pull) -> None:
+    """Name the events for which the website now has an older version of a shared value."""
+    titles = []
+    for i in sorted(run.to_push):
+        if own_key(run.events[i]):
+            try:
+                is_old = run.differs(i, run.text)
+            except Exception:  # better to mention one too many
+                is_old = True
+            if is_old:
+                titles.append(run.title(i))
+    if titles:
+        click.echo("\nThe website still has the old version of what you changed for all, in:")
+        for title in titles:
+            click.echo(f"  - {title}")
+        click.echo("Run `lahella push` before you pull again, or pull will offer to undo it.")
 
 
 @cli.command()

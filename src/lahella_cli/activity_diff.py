@@ -421,12 +421,31 @@ def _changes(old: list[str], new: list[str]) -> list[tuple[list[str], list[str],
     return result
 
 
+def _without_unchanged(paragraphs: list[str]) -> list[str]:
+    """Shorten stretches of paragraphs where nothing has changed."""
+    result: list[str] = []
+    unchanged: list[str] = []
+    in_change = False
+    for paragraph in [*paragraphs, None]:
+        if paragraph is not None and not in_change and not any(m in paragraph for m in _MARKS):
+            unchanged.append(paragraph)
+            continue
+        result += ["…"] if sum(map(len, unchanged)) > _DIFF_WRAP_WIDTH else unchanged
+        unchanged = []
+        if paragraph is not None:
+            result.append(paragraph)
+            last = max(paragraph.rfind(m) for m in _MARKS)
+            in_change = paragraph[last] in (_DEL, _INS) if last >= 0 else in_change
+    return result
+
+
 def _format_text_diff(old_text: str, new_text: str, enabled: bool) -> list[str]:
     """
     Render an inline diff between two long text values.
 
     Deletions are shown as [-old words-] in red, insertions as {+new words+}
-    in green. The result is soft-wrapped to a readable width.
+    in green. Only paragraphs with changes are shown, soft-wrapped to a
+    readable width.
     """
     old, new = _text_tokens(old_text), _text_tokens(new_text)
     if [t.strip() for t in old] == [t.strip() for t in new]:
@@ -450,7 +469,7 @@ def _format_text_diff(old_text: str, new_text: str, enabled: bool) -> list[str]:
 
     lines = []
     color = ""
-    for paragraph in text.splitlines():
+    for paragraph in _without_unchanged(text.splitlines()):
         for wrapped in textwrap.wrap(
             paragraph, width=_DIFF_WRAP_WIDTH, break_long_words=False, break_on_hyphens=False
         ):
