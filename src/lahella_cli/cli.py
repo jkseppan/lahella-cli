@@ -1241,7 +1241,7 @@ def _remind_to_push(run: _Pull) -> None:
     type=click.Path(path_type=Path),
     default=EVENTS_FILE,
     show_default=True,
-    help="Local events YAML file; activities in it are left alone.",
+    help="Local events YAML file; activities in it are not deleted. Not used with --unpublish.",
 )
 @click.pass_context
 def delete(
@@ -1254,8 +1254,12 @@ def delete(
 
     Deleting cannot be undone. A copy of everything that the server had is
     saved in the folder "deleted", but an activity created again from it gets
-    a new key and address. With --unpublish the activity stays on the server
-    as a draft, which you can edit and publish again.
+    a new key and address. Activities that are still in your events file are
+    not deleted.
+
+    With --unpublish the activity stays on the server as a draft, which you
+    can edit and publish again. This works also for activities that are in
+    your events file; the file is not changed.
 
     Exit status: 0 = all done or nothing to do, 1 = some were skipped,
     2 = errors.
@@ -1266,9 +1270,11 @@ def delete(
         if not re.fullmatch(r"[0-9]+", key):
             raise click.UsageError(f"{key!r} is not a key; `lahella list` shows them.")
 
-    local: set[str | None] = set()
-    if file_.exists() or file_ != EVENTS_FILE:
-        local = {own_key(event) for event in _load_events_config(file_)[2]}
+    protected: set[str | None] = set()
+    if unpublish:
+        pass  # a draft still has its key, so the events file stays valid
+    elif file_.exists() or file_ != EVENTS_FILE:
+        protected = {own_key(event) for event in _load_events_config(file_)[2]}
     else:
         click.echo(
             f"Note: there is no {file_} here, so this cannot tell which activities you "
@@ -1286,14 +1292,15 @@ def delete(
             if has_ended(a, date.today()) and not (unpublish and a.get("status") != "published")
         )
         if not keys:
-            click.echo("There is nothing that has ended.")
+            published = "published " if unpublish else ""
+            click.echo(f"There is nothing {published}that has ended.")
 
     n_done = 0
     had_errors = False
     deleted: dict[str, str] = {}
     keys = tuple(dict.fromkeys(keys))
     for key in keys:
-        if key in local:
+        if key in protected:
             click.echo(f"{key}: left alone, because it is in {file_}.", err=True)
             had_errors = had_errors or not ended
             n_done += ended

@@ -69,9 +69,42 @@ def test_last_date_covers_all_places_and_sessions(server):
 def test_activities_in_the_file_are_left_alone(old, events):
     result = run("delete", "1", ok=False, input="y\n")
     assert result.exit_code == 2
-    assert "it is in events.yaml" in result.output
+    assert "1: left alone, because it is in events.yaml." in result.output
     assert "Delete this" not in run("delete", "--ended", input="y\n").output
     assert not old.writes()
+
+
+def test_unpublish_activity_in_the_file(server, events):
+    before = events.read_bytes()
+    result = run("delete", "1", "--unpublish", input="y\n")
+    assert "Unpublish this?" in result.output
+    assert "Unpublished and checked." in result.output
+    assert server.db["1"]["status"] == "draft"
+    assert events.read_bytes() == before
+
+    server.requests.clear()
+    run("push")
+    assert not server.writes()
+    assert server.db["1"]["status"] == "draft"
+
+
+def test_unpublish_ended_activity_in_the_file(old, events):
+    result = run("delete", "--ended", "--unpublish", ok=False, input="n\n")
+    assert result.output.count("Unpublish this?") == 1
+    assert result.exit_code == 1
+    assert not old.writes()
+    run("delete", "--ended", "--unpublish", input="y\n")
+    assert [a["status"] for a in old.db.values()] == ["draft", "published", "published"]
+    result = run("delete", "--ended", "--unpublish")
+    assert result.output == "There is nothing published that has ended.\n"
+
+
+def test_unpublish_does_not_need_the_file(server):
+    note = "still have in a file"
+    assert note in run("delete", "1", ok=False, input="n\n").output
+    assert note not in run("delete", "1", "--unpublish", ok=False, input="n\n").output
+    run("delete", "1", "--unpublish", "--file", "other.yaml", input="y\n")
+    assert server.db["1"]["status"] == "draft"
 
 
 def test_missing_file(server):
