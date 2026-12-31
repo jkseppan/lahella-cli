@@ -1236,6 +1236,7 @@ def _remind_to_push(run: _Pull) -> None:
 @click.argument("keys", metavar="[KEY]...", nargs=-1)
 @click.option("--ended", is_flag=True, help="Go through all activities whose dates have passed.")
 @click.option("--unpublish", is_flag=True, help="Turn them into drafts instead of deleting.")
+@click.option("--yes", is_flag=True, help="Skip per-item confirmation.")
 @click.option(
     "--file", "file_",
     type=click.Path(path_type=Path),
@@ -1245,12 +1246,19 @@ def _remind_to_push(run: _Pull) -> None:
 )
 @click.pass_context
 def delete(
-    ctx: click.Context, keys: tuple[str, ...], ended: bool, unpublish: bool, file_: Path
+    ctx: click.Context,
+    keys: tuple[str, ...],
+    ended: bool,
+    unpublish: bool,
+    yes: bool,
+    file_: Path,
 ) -> None:
     """Delete activities from the server.
 
     KEY is the number that `lahella list` shows in brackets. Each activity is
-    shown first, and nothing happens to it without your confirmation.
+    shown first, and nothing happens to it without your confirmation, unless
+    you give --yes. Even then an activity that seems to be open on the website
+    is left alone.
 
     Deleting cannot be undone. A copy of everything that the server had is
     saved in the folder "deleted", but an activity created again from it gets
@@ -1320,9 +1328,14 @@ def delete(
             click.echo("  It is not published, so there is nothing to do.")
             n_done += 1
             continue
-        if is_open_on_website(activity):
+        is_open = is_open_on_website(activity)
+        if is_open:
             click.echo("  warning: this seems to be open on the website", err=True)
-        if not _confirm("Unpublish this?" if unpublish else "Delete this for good?"):
+        if yes and is_open:
+            click.echo(f"{title}: left alone; run without --yes to decide.", err=True)
+            had_errors = True
+            continue
+        if not yes and not _confirm("Unpublish this?" if unpublish else "Delete this for good?"):
             click.echo("Skipped.")
             continue
 

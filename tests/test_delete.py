@@ -39,6 +39,49 @@ def test_nothing_happens_without_a_yes(old, args, answer):
     assert not old.writes()
 
 
+@pytest.mark.parametrize("args", [["1"], ["--ended"]])
+def test_yes_asks_nothing(old, tmp_path, args):
+    before = copy.deepcopy(old.db["1"])
+    result = run("delete", *args, "--yes")
+    assert "[y/N]" not in result.output
+    assert "Alkeiskurssi [1]\n  published, last date 2020-09-13" in result.output
+    assert "Deleted and checked: 1" in result.output
+    assert set(old.db) == {"2", "3"}
+    assert json.loads((tmp_path / "deleted" / "1.json").read_text()) == before
+
+
+@pytest.mark.parametrize("args", [["1"], ["--ended"]])
+def test_yes_unpublishes(old, args):
+    result = run("delete", *args, "--unpublish", "--yes")
+    assert "[y/N]" not in result.output
+    assert "Unpublished and checked." in result.output
+    assert [a["status"] for a in old.db.values()] == ["draft", "published", "published"]
+
+
+@pytest.mark.parametrize("args", [["1"], ["--ended"], ["1", "--unpublish"]])
+def test_open_on_the_website_needs_a_decision(old, args):
+    old.db["1"]["lockedAt"] = time.time() * 1000
+    result = run("delete", *args, "--yes", ok=False)
+    assert result.exit_code == 2
+    assert "Alkeiskurssi: left alone; run without --yes to decide.\n" in result.stderr
+    assert not old.writes()
+    run("delete", *args, input="y\n")
+    assert old.writes()
+
+
+def test_yes_goes_on_after_an_open_activity(server):
+    server.db["1"]["lockedAt"] = time.time() * 1000
+    assert run("delete", "1", "2", "--yes", ok=False).exit_code == 2
+    assert set(server.db) == {"1", "3"}
+
+
+def test_yes_does_not_delete_what_is_in_the_file(server, events):
+    result = run("delete", "1", "--yes", ok=False)
+    assert result.exit_code == 2
+    assert "left alone, because it is in events.yaml" in result.output
+    assert not server.writes()
+
+
 def test_only_exact_keys(server):
     for args in (["Alkeiskurssi"], ["1/../2"], [], ["1", "--ended"]):
         assert run("delete", *args, ok=False, input="y\n").exit_code == 2
