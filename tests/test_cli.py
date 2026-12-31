@@ -153,7 +153,7 @@ def test_download_refuses_overwrite(tmp_path, monkeypatch):
 def test_download_force_passes_guard(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     existing = tmp_path / "out.yaml"
-    existing.write_text("existing content\n")
+    existing.write_text("events: []\n")
 
     runner = CliRunner()
     # With --force the guard passes; it then fails later at load_auth_config

@@ -39,6 +39,7 @@ from .create_course import (
 from .credentials import CredentialError, check_keychain
 from .delete import delete_activity, has_ended, save_copy, unpublish_activity
 from .download_activities import (
+    add_to_document,
     build_yaml_document,
     convert_activity_to_yaml_schema,
     fetch_activity_by_id,
@@ -575,17 +576,34 @@ def list_cmd() -> None:
     type=click.Path(path_type=Path),
     default=EVENTS_FILE,
     show_default=True,
-    help="YAML file with defaults/anchors used to deduplicate output.",
+    help="YAML file with defaults/anchors used to deduplicate output. With --force, an "
+    "existing output file uses its own.",
 )
-@click.option("--force", is_flag=True, help="Overwrite an existing output file.")
+@click.option("--force", is_flag=True, help=(
+    "Add to an existing output file the activities that it does not have. Nothing else in it "
+    "changes. With --format json, overwrite the file."
+))
 @click.option("--id", "id_", help="Download a single activity by its _key.")
 def download(output: Path | None, fmt: str, templates: Path, force: bool, id_: str | None) -> None:
-    """Download activities from the server as YAML (default) or JSON."""
+    """Download activities from the server as YAML or JSON.
+
+    An existing YAML file is never replaced. With --force, the activities
+    whose _key is not in the file are added at the end of its events. To
+    refresh the events that are in the file, use `lahella pull`.
+    """
     # Before the download, so that nobody waits for it in vain.
-    if output and output.exists() and not force:
-        raise CommandError(
-            f"{output} already exists. Use --force to overwrite it."
-        )
+    existing = None
+    if output and output.exists():
+        if fmt == "json":
+            if not force:
+                raise CommandError(f"{output} already exists. Use --force to overwrite it.")
+        elif not force:
+            raise CommandError(
+                f"{output} already exists. With --force, the activities that it does not have "
+                "are added to it; that does not replace the file."
+            )
+        else:
+            existing = _load_events_config(output)
 
     auth_cfg = load_auth_config()
     session = get_authenticated_session(auto_refresh=True)
@@ -598,6 +616,11 @@ def download(output: Path | None, fmt: str, templates: Path, force: bool, id_: s
         activities = _fetch(fetch_all_activities, session, auth_cfg["group_id"])
 
     click.echo(f"Downloaded {len(activities)} activities.", err=True)
+    if output and existing:
+        yaml, _config, events = existing
+        _add_activities(output, yaml.text or "", events, activities, id_)
+        _write_schema_for(output)
+        return
     report_surprises(activities)
 
     if fmt == "json":
@@ -610,12 +633,43 @@ def download(output: Path | None, fmt: str, templates: Path, force: bool, id_: s
     if output:
         write_atomic(output, text)
         if fmt == "yaml":
-            if _git_succeeds(output.parent, "rev-parse", "--is-inside-work-tree"):
-                _ignore(output.parent, SCHEMA_FILE)
-            _write_schema(output.parent)
+            _write_schema_for(output)
         click.echo(f"Wrote {len(activities)} activities to {output}", err=True)
     else:
         click.echo(text)
+
+
+def _write_schema_for(events_file: Path) -> None:
+    folder = events_file.parent
+    if _git_succeeds(folder, "rev-parse", "--is-inside-work-tree"):
+        _ignore(folder, SCHEMA_FILE)
+    _write_schema(folder)
+
+
+def _add_activities(
+    file_: Path, text: str, events: list[dict], activities: list[dict], id_: str | None
+) -> None:
+    """Add to an events file with the given text the activities that it does not have."""
+    keys = {own_key(event) for event in events}
+    new = [a for a in activities if str(a["_key"]) not in keys]
+    if not new:
+        what = f"activity {id_}" if id_ else "all the activities"
+        click.echo(f"{file_} has {what} already; nothing was added.", err=True)
+        return
+    report_surprises(new)
+    try:
+        new_text = add_to_document(text, new, file_)
+    except ValueError as e:
+        raise CommandError(f"{file_}: {e}") from e
+    try:
+        replace_text(file_, text, new_text)
+    except OSError as e:
+        raise CommandError(f"Not saved: {e}. Run download again.") from e
+    click.echo(
+        f"Added {len(new)} {'activity' if len(new) == 1 else 'activities'} to {file_}:", err=True
+    )
+    for activity in new:
+        click.echo(f"  - {_display_title(_titles_only(activity))} [{activity['_key']}]", err=True)
 
 
 @cli.command()

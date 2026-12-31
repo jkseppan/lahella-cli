@@ -7,14 +7,16 @@ to it, because the point of the YAML is to say shared things only once.
 
 import re
 import sys
+from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq, merge_attrib
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.mergevalue import MergeValue
-from ruamel.yaml.nodes import MappingNode
+from ruamel.yaml.nodes import MappingNode, SequenceNode
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from . import __version__
@@ -28,7 +30,8 @@ from .field_mapping import (
     timestamp_to_date,
 )
 from .update_payload import hidden_content, unknown_fields
-from .yaml_file import dump_to_string, ensure_anchors_dump
+from .validate import plain
+from .yaml_file import dump_to_string, ensure_anchors_dump, list_indentation
 
 EVENTS_FILE = Path("events.yaml")
 SCHEMA_URL = (
@@ -536,33 +539,145 @@ def _quote_times(obj):
 
 def build_yaml_document(activities: list, templates: Path, schema: str = SCHEMA_URL) -> str:
     """Convert activities to an events file, with a link to a schema for editors."""
-    events = [_quote_times(convert_activity_to_yaml_schema(a)) for a in activities]
     matcher = TemplateMatcher(templates)
-    defaults, processed_events = apply_template_matching(events, matcher)
 
+    def assemble(defaults: CommentedMap, events: list) -> str:
+        result = CommentedMap()
+        result["$schema"] = schema
+        result.yaml_set_start_comment(f"yaml-language-server: $schema={schema}")
+        result["defaults"] = defaults
+        result[matcher.events_key] = events
+        return _restore_defaults(_dump(result, 4, 2), matcher.defaults_text)
+
+    return _write_events(activities, matcher, assemble)
+
+
+def add_to_document(text: str, activities: list, file: Path) -> str:
+    """
+    Return the text of an events file with activities added at the end of its events.
+
+    The rest of the text stays as it is, except that an empty list loses its
+    brackets. Raises ValueError if that cannot be done.
+    """
+    matcher = TemplateMatcher(file)
+    place = _end_of_events(text)
+    indent = " " * place.dash
+    separator = "\n" if place.is_spaced else ""
+    sequence, offset = list_indentation(text) or (4, 2)
+
+    def assemble(defaults: CommentedMap, events: list) -> str:
+        document = _dump(CommentedMap(defaults=defaults, events=events), sequence, offset)
+        start, end = _section_span(document, "events") or (0, 0)
+        lines = []
+        for line in document[start:end].rstrip("\n").split("\n")[1:]:
+            indentation, rest = line[:sequence], line[sequence:]
+            if indentation.strip() == "-":
+                lines.append(f"{separator}{indent}{'-'.ljust(place.content - place.dash)}{rest}")
+            else:
+                lines.append(rest and " " * place.content + rest)
+        return place.before + "".join(f"{line}\n" for line in lines) + place.after
+
+    result = _write_events(activities, matcher, assemble)
+    problem = "nothing can be added to `events:` without changing something else; do it by hand"
+    try:
+        before, after = (plain(YAML().load(t)) for t in (text, result))
+    except YAMLError as e:
+        raise ValueError(problem) from e
+    n_old = len(before["events"])
+    added = after["events"][n_old:]
+    after["events"] = after["events"][:n_old]
+    if before != after or len(added) != len(activities) or any(
+        diff_activities(copy, convert_activity_to_yaml_schema(activity))
+        for copy, activity in zip(added, activities, strict=True)
+    ):
+        raise ValueError(problem)
+    return result
+
+
+class _Place(NamedTuple):
+    """Where and how to add an event to a file."""
+
+    before: str
+    after: str
+    dash: int  # column
+    content: int  # column
+    is_spaced: bool  # whether there are blank lines between the events
+
+
+def _end_of_events(text: str) -> _Place:
+    """Find the place for a new event, or raise ValueError if there is none."""
+    in_brackets = (
+        "`events:` is a list in brackets; write each event on lines of its own, starting "
+        "with a dash, so that more can be added"
+    )
+    root = YAML().compose(text)
+    if not isinstance(root, MappingNode):
+        raise ValueError("there is no `events:` list")  # noqa: TRY004
+    span = _section_span(text, "events")
+    node = next((value for key, value in root.value if key.value == "events"), None)
+    if span is None or not isinstance(node, SequenceNode):
+        raise ValueError(in_brackets)
+    start, end = span
+    if not start < node.start_mark.index < end:
+        raise ValueError("`events:` refers to a list elsewhere, so nothing can be added to it")
+
+    if node.flow_style:
+        if node.value:
+            raise ValueError(in_brackets)
+        before = text[: node.start_mark.index].rstrip(" ")
+        end -= node.end_mark.index - len(before)
+        text = before + text[node.end_mark.index :]
+        sequence, dash = list_indentation(text) or (4, 2)
+        content = sequence
+        is_spaced = False
+    else:
+        item = node.value[-1].start_mark
+        position = text.rindex("-", 0, item.index)
+        dash = position - (text.rfind("\n", 0, position) + 1)
+        content = item.column if item.index - position == item.column - dash else dash + 2
+        is_spaced = len(node.value) > 1 and bool(
+            re.search(r"\n[ \t]*\n([ \t]*#.*\n)*[ \t]*\Z", text[:position])
+        )
+
+    lines = text[start:end].split("\n")
+    # Blank lines and comments at the margin belong to what comes next.
+    while not lines[-1].strip() or lines[-1].startswith("#"):
+        lines.pop()
+    head = text[:start] + "\n".join(lines)
+    return _Place(f"{head}\n", text[len(head) + 1 :], dash, content, is_spaced)
+
+
+def _dump(document: CommentedMap, sequence: int, offset: int) -> str:
     yaml = YAML()
     yaml.default_flow_style = False
     yaml.width = 1_000_000
-    yaml.indent(mapping=2, sequence=4, offset=2)
+    yaml.indent(mapping=2, sequence=sequence, offset=offset)
+    return dump_to_string(yaml, document)
 
-    result = CommentedMap()
-    result["$schema"] = schema
-    result.yaml_set_start_comment(f"yaml-language-server: $schema={schema}")
-    result["defaults"] = defaults
-    result[matcher.events_key] = processed_events
-    text = _restore_defaults(dump_to_string(yaml, result), matcher.defaults_text)
 
-    # Templates are only a convenience. Read the result back, and spell out
-    # any event that does not come back exactly as the server has it.
-    reloaded = YAML().load(text)[matcher.events_key] or []
+def _write_events(
+    activities: list, matcher: TemplateMatcher, assemble: Callable[[CommentedMap, list], str]
+) -> str:
+    """
+    Express activities with the templates, as the last events of a document.
+
+    ``assemble`` makes the text from the defaults and the events. Templates are
+    only a convenience, so the result is read back, and any event that does not
+    come back exactly as the server has it is spelled out.
+    """
+    events = [_quote_times(convert_activity_to_yaml_schema(a)) for a in activities]
+    defaults, processed_events = apply_template_matching(events, matcher)
+    text = assemble(defaults, processed_events)
+    try:
+        reloaded = (YAML().load(text)[matcher.events_key] or [])[-len(events) :]
+    except YAMLError:  # an anchor can be defined only after the events
+        reloaded = [{}] * len(events)
     changed = False
     for i, (event, copy) in enumerate(zip(events, reloaded, strict=True)):
         if diff_activities(copy, event):
             processed_events[i] = event
             changed = True
-    if changed:
-        text = _restore_defaults(dump_to_string(yaml, result), matcher.defaults_text)
-    return text
+    return assemble(defaults, processed_events) if changed else text
 
 
 def report_surprises(activities: list) -> None:
