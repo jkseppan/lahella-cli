@@ -54,7 +54,7 @@ Confirmation prompts read standard input. With no input, a prompt prints `Aborte
 | `Choose (c, o, s)` | `pull` | `--shared=change` or `--shared=copy`; see [sync.md](sync.md) |
 | `Delete this for good? [y/N]`, `Unpublish this? [y/N]` | `delete` | `--yes` |
 
-- `--yes` does not send through a risk. `push --yes` refuses when the update would change something that the diff cannot show, and when the activity is open on the website; `delete --yes` refuses when it is open. Both then exit 2. `pull --yes` leaves shared values alone and exits 1.
+- `--yes` does not send through a risk. `push --yes` refuses when the update would change something that the diff cannot show, and when the activity is open on the website; `delete --yes` refuses when it is open, and deletes nothing if there is no events file to tell which activities are still in use (name it with `--file`). Both then exit 2. `pull --yes` leaves shared values alone and exits 1.
 - Piped answers are used in the order the questions come, not matched to activities, and an activity that fails or is skipped asks nothing. So pipe at most one answer, to a command that names exactly one event or `_key`. Never pipe `yes`.
 - Use `delete --yes` only for a `_key` that the human approved, and not with `--ended`.
 

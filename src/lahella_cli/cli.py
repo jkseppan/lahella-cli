@@ -1378,7 +1378,8 @@ def delete(
     KEY is the number that `lahella list` shows in brackets. Each activity is
     shown first, and nothing happens to it without your confirmation, unless
     you give --yes. Even then an activity that seems to be open on the website
-    is left alone.
+    is left alone, and nothing is deleted if there is no events file to tell
+    which activities you still have.
 
     Deleting cannot be undone. A copy of everything that the server had is
     saved in the folder "deleted", but an activity created again from it gets
@@ -1403,6 +1404,12 @@ def delete(
         pass  # a draft still has its key, so the events file stays valid
     elif file_.exists() or file_ != EVENTS_FILE:
         protected = {own_key(event) for event in _load_events_config(file_)[2]}
+    elif yes:
+        raise CommandError(
+            f"Nothing was deleted: there is no {file_} here, so this cannot tell which "
+            "activities you still have in a file. Name the file with --file, or run "
+            "without --yes."
+        )
     else:
         click.echo(
             f"Note: there is no {file_} here, so this cannot tell which activities you "

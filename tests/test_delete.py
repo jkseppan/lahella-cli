@@ -32,6 +32,12 @@ def test_deletes_after_saving_a_copy(server, tmp_path):
     assert json.loads((tmp_path / "deleted" / "1.json").read_text()) == before
 
 
+@pytest.fixture
+def empty_file(server, tmp_path):
+    """An events file with none of the activities, so that all of them may be deleted."""
+    (tmp_path / "events.yaml").write_text("events: []\n", encoding="utf-8")
+
+
 @pytest.mark.parametrize("args", [["1"], ["1", "--unpublish"], ["--ended"]])
 @pytest.mark.parametrize("answer", ["n\n", ""])
 def test_nothing_happens_without_a_yes(old, args, answer):
@@ -40,7 +46,7 @@ def test_nothing_happens_without_a_yes(old, args, answer):
 
 
 @pytest.mark.parametrize("args", [["1"], ["--ended"]])
-def test_yes_asks_nothing(old, tmp_path, args):
+def test_yes_asks_nothing(old, empty_file, tmp_path, args):
     before = copy.deepcopy(old.db["1"])
     result = run("delete", *args, "--yes")
     assert "[y/N]" not in result.output
@@ -48,6 +54,15 @@ def test_yes_asks_nothing(old, tmp_path, args):
     assert "Deleted and checked: 1" in result.output
     assert set(old.db) == {"2", "3"}
     assert json.loads((tmp_path / "deleted" / "1.json").read_text()) == before
+
+
+@pytest.mark.parametrize("args", [["1"], ["--ended"]])
+def test_yes_deletes_only_when_it_knows_what_the_file_has(old, args):
+    result = run("delete", *args, "--yes", ok=False)
+    assert result.exit_code == 2
+    assert "there is no events.yaml here" in result.output
+    assert "--file" in result.output
+    assert not old.writes()
 
 
 @pytest.mark.parametrize("args", [["1"], ["--ended"]])
@@ -59,7 +74,7 @@ def test_yes_unpublishes(old, args):
 
 
 @pytest.mark.parametrize("args", [["1"], ["--ended"], ["1", "--unpublish"]])
-def test_open_on_the_website_needs_a_decision(old, args):
+def test_open_on_the_website_needs_a_decision(old, empty_file, args):
     old.db["1"]["lockedAt"] = time.time() * 1000
     result = run("delete", *args, "--yes", ok=False)
     assert result.exit_code == 2
@@ -69,7 +84,7 @@ def test_open_on_the_website_needs_a_decision(old, args):
     assert old.writes()
 
 
-def test_yes_goes_on_after_an_open_activity(server):
+def test_yes_goes_on_after_an_open_activity(server, empty_file):
     server.db["1"]["lockedAt"] = time.time() * 1000
     assert run("delete", "1", "2", "--yes", ok=False).exit_code == 2
     assert set(server.db) == {"1", "3"}
