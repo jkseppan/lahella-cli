@@ -65,7 +65,7 @@ class TemplateMatcher:
             return
 
         yaml = YAML()
-        with open(events_file) as f:
+        with open(events_file, encoding="utf-8") as f:
             config = yaml.load(f)
 
         defaults = (config or {}).get("defaults") or CommentedMap()

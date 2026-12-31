@@ -78,7 +78,9 @@ def test_damaged_copy_is_replaced(options_cache, text):
     assert json.loads(options_cache.read_text())["labels"]["theme"]
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="needs a folder that cannot be written to"
+)
 def test_unwritable_folder_is_not_fatal(options_cache):
     options_cache.parent.parent.chmod(0o500)
     assert load_options().labels["theme"]

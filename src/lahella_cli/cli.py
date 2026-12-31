@@ -217,7 +217,7 @@ def _optional_group_id() -> str:
     """
     if AUTH_FILE.exists():
         yaml = YAML()
-        with open(AUTH_FILE) as f:
+        with open(AUTH_FILE, encoding="utf-8") as f:
             cfg = yaml.load(f)
         gid = (cfg.get("auth") or {}).get("group_id")
         if gid:
@@ -342,7 +342,7 @@ def _is_ignored(name: str) -> bool:
 def _ignore_credentials() -> None:
     """Keep the credentials out of git; the event files are meant to live there."""
     gitignore = Path(".gitignore")
-    lines = gitignore.read_text().splitlines() if gitignore.exists() else []
+    lines = gitignore.read_text(encoding="utf-8").splitlines() if gitignore.exists() else []
     missing = [
         name
         for name in (str(AUTH_FILE), f"{AUTH_FILE}.lock")

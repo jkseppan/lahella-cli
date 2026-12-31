@@ -30,7 +30,7 @@ def load_auth_config() -> dict:
         sys.exit(1)
 
     yaml = YAML()
-    with open(AUTH_FILE) as f:
+    with open(AUTH_FILE, encoding="utf-8") as f:
         config = yaml.load(f)
     return (config or {}).get("auth") or {}
 
