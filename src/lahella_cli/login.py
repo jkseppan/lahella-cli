@@ -2,9 +2,12 @@
 
 import time
 
+from playwright.sync_api import Error as BrowserError
 from playwright.sync_api import sync_playwright
 
 from .auth_helper import parse_cookies
+
+__all__ = ["BrowserError", "LoginFailedError", "login"]
 
 LOGIN_URL = "https://hallinta.lahella.fi/login"
 

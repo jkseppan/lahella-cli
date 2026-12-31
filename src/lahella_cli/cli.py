@@ -32,6 +32,7 @@ from .auth_helper import (
     uses_file,
 )
 from .create_course import (
+    ServerRefusedError,
     create_activity,
     upload_image_for_course,
 )
@@ -48,6 +49,7 @@ from .download_activities import (
     report_surprises,
 )
 from .editor_schema import SCHEMA_FILE, refresh_schema, schema_text
+from .errors import CommandError
 from .example import example_events
 from .field_mapping import LOCALES, normalize_text
 from .images import PendingImage, pending_image
@@ -137,7 +139,7 @@ def resolve_event(events: list[dict], selector: str) -> dict:
     Tries, in order: exact ``_key``, 1-based index, exact title in any language,
     part of a title. The exact ones come first so that every event can be
     selected, even if its title is a part of another one's. Raises
-    ClickException if nothing matches, or several events do.
+    CommandError if nothing matches, or several events do.
     """
     sel = selector.strip()
     available = f"Available events:\n{format_event_list(events)}"
@@ -150,7 +152,7 @@ def resolve_event(events: list[dict], selector: str) -> dict:
         idx = int(sel) - 1
         if 0 <= idx < len(events):
             return events[idx]
-        raise click.ClickException(f"Index {sel} is out of range.\n{available}")
+        raise CommandError(f"Index {sel} is out of range.\n{available}")
 
     low = normalize_text(sel)
 
@@ -158,7 +160,7 @@ def resolve_event(events: list[dict], selector: str) -> dict:
     if len(exact) == 1:
         return exact[0]
     if len(exact) > 1:
-        raise click.ClickException(
+        raise CommandError(
             f"'{selector}' matches several events by title exactly.\n{available}"
         )
 
@@ -166,19 +168,19 @@ def resolve_event(events: list[dict], selector: str) -> dict:
     if len(subs) == 1:
         return subs[0]
     if len(subs) > 1:
-        raise click.ClickException(
+        raise CommandError(
             f"'{selector}' is ambiguous; it matches several events.\n{available}"
         )
 
-    raise click.ClickException(f"No event matches '{selector}'.\n{available}")
+    raise CommandError(f"No event matches '{selector}'.\n{available}")
 
 
 def exit_code(n_diffs: int, n_sent: int, had_errors: bool) -> int:
     """Compute the exit code of push, pull and delete.
 
-    0 = no differences, or all dealt with.
-    1 = differences found but not (all) dealt with.
-    2 = errors occurred.
+    0 = everything asked for was done, or there was nothing to do.
+    1 = nothing went wrong, but something was left undone.
+    2 = something went wrong or was refused, like after a CommandError.
     """
     if had_errors:
         return 2
@@ -192,24 +194,24 @@ def exit_code(n_diffs: int, n_sent: int, had_errors: bool) -> int:
 def _load_events_config(file_: Path) -> tuple[RoundTripYAML, dict, list[dict]]:
     """Round-trip load an events YAML file, returning (yaml, config, events)."""
     if not file_.exists():
-        raise click.ClickException(
+        raise CommandError(
             f"Events file not found: {file_}\nCreate it with `lahella download -o {file_}`, "
             f"or start from the {EXAMPLE_FILE} that `lahella init` writes."
         )
     try:
         yaml, config = load_round_trip(file_)
     except (YAMLError, UnicodeDecodeError) as e:
-        raise click.ClickException(f"{file_} is not valid YAML: {e}") from e
+        raise CommandError(f"{file_} is not valid YAML: {e}") from e
     problems = check_document(config)
     if problems:
-        raise click.ClickException("\n".join(f"{file_}: {p}" for p in problems))
+        raise CommandError("\n".join(f"{file_}: {p}" for p in problems))
     events = config["events"]
 
     seen: dict[str, str] = {}
     for event in events:
         key = own_key(event)
         if key in seen:
-            raise click.ClickException(
+            raise CommandError(
                 f"'{seen[key]}' and '{_display_title(event)}' both have _key {key}. "
                 "If one is a copy, delete its _key."
             )
@@ -223,14 +225,8 @@ def _optional_group_id() -> str:
 
     Does not require cookies, so it works offline for `create --dry-run`.
     """
-    if AUTH_FILE.exists():
-        yaml = YAML()
-        with open(AUTH_FILE, encoding="utf-8") as f:
-            cfg = yaml.load(f)
-        gid = (cfg.get("auth") or {}).get("group_id")
-        if gid:
-            return gid
-    return "DRY_RUN_GROUP_ID"
+    auth_cfg = load_auth_config() if AUTH_FILE.exists() else {}
+    return auth_cfg.get("group_id") or "DRY_RUN_GROUP_ID"
 
 
 def _show_problems(title: str, errors: list[str], warnings: list[str]) -> None:
@@ -262,14 +258,14 @@ def _check_or_abort(event: dict, file_: Path) -> None:
     report = validate_event(event, _load_options(file_))
     _show_problems(_display_title(event), report.errors, report.warnings)
     if report.errors:
-        raise click.ClickException("Fix the errors above first; nothing was sent.")
+        raise CommandError("Fix the errors above first; nothing was sent.")
 
 
 def _find_image(event: dict, file_: Path) -> PendingImage | None:
     try:
         return pending_image(event, file_.parent)
     except ValueError as e:
-        raise click.ClickException(str(e)) from e
+        raise CommandError(str(e)) from e
 
 
 def _remember_image(event: dict, image: PendingImage, photo_id: str) -> None:
@@ -293,7 +289,7 @@ def _fetch(function: Callable, *args) -> Any:
     try:
         return function(*args)
     except (httpx2.HTTPError, ValueError, TypeError) as e:
-        raise click.ClickException(f"Could not get the listings from the server: {e}") from e
+        raise CommandError(f"Could not get the listings from the server: {e}") from e
 
 
 def _confirm_new_title(
@@ -340,10 +336,27 @@ def _exit(ctx: click.Context, code: int) -> NoReturn:
 # CLI
 # ---------------------------------------------------------------------------
 
-@click.group()
+class _Commands(click.Group):
+    """Turns failures that a command does not handle itself into messages."""
+
+    def invoke(self, ctx: click.Context) -> Any:
+        try:
+            return super().invoke(ctx)
+        except BrokenPipeError:  # click handles this one
+            raise
+        except (httpx2.HTTPError, json.JSONDecodeError, ServerRefusedError, OSError) as e:
+            raise CommandError(str(e) or type(e).__name__) from e
+
+
+@click.group(cls=_Commands)
 @click.version_option(version=__version__, prog_name="lahella")
 def cli() -> None:
-    """Manage Lähellä.fi activity listings from YAML files."""
+    """Manage Lähellä.fi activity listings from YAML files.
+
+    Exit status of all commands: 0 = everything was done or there was nothing
+    to do, 1 = something was left undone, for example because you answered no,
+    2 = something went wrong or was refused.
+    """
 
 
 def _git_succeeds(folder: Path, *args: str) -> bool:
@@ -387,7 +400,7 @@ def _write_schema(folder: Path) -> None:
 def init() -> None:
     """Set up a folder with auth.yaml and an example.yaml."""
     if AUTH_FILE.exists():
-        raise click.ClickException(
+        raise CommandError(
             f"{AUTH_FILE} already exists; refusing to overwrite it."
         )
 
@@ -434,11 +447,11 @@ def login(insecure_storage: bool) -> None:
     from . import login as login_module  # imports Playwright, which is slow
 
     if not AUTH_FILE.exists():
-        raise click.ClickException("No auth.yaml here. Run `lahella init` first.")
+        raise CommandError("No auth.yaml here. Run `lahella init` first.")
     auth_cfg = load_auth_config()
     email = auth_cfg.get("email")
     if not email:
-        raise click.ClickException("No email set in auth.yaml. Run `lahella init`.")
+        raise CommandError("No email set in auth.yaml. Run `lahella init`.")
     in_file = insecure_storage or uses_file(auth_cfg)
     try:
         if in_file:
@@ -447,7 +460,7 @@ def login(insecure_storage: bool) -> None:
             check_keychain()
             password = load_login(auth_cfg, "password")
     except CredentialError as e:
-        raise click.ClickException(
+        raise CommandError(
             f"{e}. With --insecure-storage the cookies are saved in {AUTH_FILE}, where "
             "other programs can read them."
         ) from e
@@ -460,9 +473,11 @@ def login(insecure_storage: bool) -> None:
         save_login(cookies, in_file=in_file)
     except login_module.LoginFailedError as e:
         hint = "" if is_new else " If you have changed the password, run `lahella logout` first."
-        raise click.ClickException(f"{e}{hint}") from e
+        raise CommandError(f"{e}{hint}") from e
+    except login_module.BrowserError as e:
+        raise CommandError(f"The browser failed: {e}") from e
     except CredentialError as e:
-        raise click.ClickException(f"You are not logged in: {e}") from e
+        raise CommandError(f"You are not logged in: {e}") from e
     click.echo(f"Saved the login in {AUTH_FILE if in_file else 'the system keychain'}.")
 
     if is_new and not in_file:
@@ -472,7 +487,7 @@ def login(insecure_storage: bool) -> None:
         except click.Abort:
             click.echo()  # there is nobody to ask
         except CredentialError as e:
-            raise click.ClickException(f"The password was not saved: {e}") from e
+            raise CommandError(f"The password was not saved: {e}") from e
 
 
 @cli.command()
@@ -485,7 +500,7 @@ def logout() -> None:
     try:
         found = forget_login()
     except CredentialError as e:
-        raise click.ClickException(str(e)) from e
+        raise CommandError(str(e)) from e
     click.echo("Logged out." if found else "You were not logged in.")
 
 
@@ -498,7 +513,7 @@ def auth() -> None:
     if response.status_code == 200:
         click.echo("Authentication successful!")
     else:
-        raise click.ClickException(
+        raise CommandError(
             f"Authentication failed (status {response.status_code}). "
             "Try `lahella login` again."
         )
@@ -540,7 +555,7 @@ def download(output: Path | None, fmt: str, templates: Path, force: bool, id_: s
     """Download activities from the server as YAML (default) or JSON."""
     # Before the download, so that nobody waits for it in vain.
     if output and output.exists() and not force:
-        raise click.ClickException(
+        raise CommandError(
             f"{output} already exists. Use --force to overwrite it."
         )
 
@@ -589,9 +604,11 @@ def download(output: Path | None, fmt: str, templates: Path, force: bool, id_: s
 def validate(ctx: click.Context, selector: str | None, file_: Path, strict: bool) -> None:
     """Check local events for mistakes, without logging in.
 
-    Prints when each event takes place, so that wrong dates stand out. Exits
-    with status 1 if there are errors, or with --strict also if there are
-    warnings.
+    Prints when each event takes place, so that wrong dates stand out.
+
+    Exit status: 0 = no errors, 1 = there are errors, or with --strict
+    warnings, 2 = the check could not be made, for example because there is no
+    such file or event.
     """
     _yaml, _config, events = _load_events_config(file_)
     selected = [resolve_event(events, selector)] if selector else events
@@ -628,7 +645,7 @@ def _fresh_options() -> Options:
     try:
         return load_options(max_age=0)
     except OptionsUnavailableError as e:
-        raise click.ClickException(f"Could not fetch the options from Lähellä.fi: {e}") from e
+        raise CommandError(f"Could not fetch the options from Lähellä.fi: {e}") from e
 
 
 @cli.command("options")
@@ -699,7 +716,7 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
     title = _display_title(course)
 
     if own_key(course):
-        raise click.ClickException(
+        raise CommandError(
             f"'{title}' already exists on the server (_key {own_key(course)}). "
             "Use `lahella push` to update it, or delete the _key to create another copy."
         )
@@ -730,14 +747,14 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
     try:
         result = create_activity(session, payload)
     except httpx2.TransportError as e:
-        raise click.ClickException(
+        raise CommandError(
             f"The connection failed ({e}), so the activity may or may not have been "
             "created. Run `lahella list` before you try again."
         ) from e
 
     key = result.get("_key")
     if not key:
-        raise click.ClickException(f"The server did not return a _key: {result}")
+        raise CommandError(f"The server did not return a _key: {result}")
     click.echo(f"Success! Created '{title}' with key {key} (status: {result.get('status')})")
     click.echo(f"View and publish at: {BASE_URL}/activities?_key={key}")
 
@@ -748,7 +765,7 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
     try:
         save_round_trip(yaml, config, file_)
     except OSError as e:
-        raise click.ClickException(
+        raise CommandError(
             f"The activity was created, but {file_} could not be updated ({e}). "
             f"Add `_key: '{key}'` to '{title}' by hand; running create again would duplicate it."
         ) from e
@@ -757,12 +774,12 @@ def create(selector: str, file_: Path, dry_run: bool) -> None:
     try:
         problems = check_result(session, payload, {}, str(key), auth_cfg["group_id"])
     except Exception as e:
-        raise click.ClickException(
+        raise CommandError(
             f"The activity was created, but checking it failed ({e}). Look at it on the website."
         ) from e
     if problems:
         _show_differences(problems)
-        raise click.ClickException(
+        raise CommandError(
             "The activity was created, but not quite as sent. Look at it on the website."
         )
 
@@ -804,11 +821,11 @@ def push(
     yaml, config, events = _load_events_config(file_)
 
     if id_ and not selector:
-        raise click.ClickException("--id needs a SELECTOR: which local event is it?")
+        raise CommandError("--id needs a SELECTOR: which local event is it?")
     if selector:
         selected = [resolve_event(events, selector)]
         if id_ and own_key(selected[0]) not in (None, id_):
-            raise click.ClickException(
+            raise CommandError(
                 f"The event's own _key is {own_key(selected[0])}, not {id_}."
             )
     else:
@@ -1149,7 +1166,7 @@ def pull(
         click.echo("No local events have a _key yet. Nothing to compare.")
         _exit(ctx, 0)
     if not own_key(selected[0]):
-        raise click.ClickException(
+        raise CommandError(
             f"'{_display_title(selected[0])}' has no _key, so it has no counterpart on the server."
         )
 
@@ -1202,7 +1219,7 @@ def pull(
         try:
             replace_text(file_, run.text, new_text)
         except OSError as e:
-            raise click.ClickException(f"Not saved: {e}. Run pull again.") from e
+            raise CommandError(f"Not saved: {e}. Run pull again.") from e
         run.to_push |= set(events_that_differ(run.text, new_text)) - {index}
         run.text = new_text
         n_copied += not skipped

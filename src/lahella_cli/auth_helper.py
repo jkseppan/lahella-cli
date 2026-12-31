@@ -12,9 +12,11 @@ from pathlib import Path
 import httpx2
 from filelock import FileLock
 from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 from . import __version__, credentials
 from .credentials import CredentialError
+from .errors import CommandError
 from .yaml_file import load_round_trip, save_round_trip
 
 
@@ -26,12 +28,14 @@ BASE_URL = "https://hallinta.lahella.fi"
 def load_auth_config() -> dict:
     """Load auth configuration from auth.yaml; the login itself is usually in the keychain."""
     if not AUTH_FILE.exists():
-        print(f"Error: {AUTH_FILE} not found", file=sys.stderr)
-        sys.exit(1)
+        raise CommandError(f"{AUTH_FILE} not found")
 
     yaml = YAML()
-    with open(AUTH_FILE, encoding="utf-8") as f:
-        config = yaml.load(f)
+    try:
+        with open(AUTH_FILE, encoding="utf-8") as f:
+            config = yaml.load(f)
+    except YAMLError:  # its message would show a part of the file, maybe the password
+        raise CommandError(f"{AUTH_FILE} is not valid YAML") from None
     return (config or {}).get("auth") or {}
 
 
@@ -187,7 +191,7 @@ def try_refresh_token(session: httpx2.Client) -> dict | None:
 
 def get_authenticated_session(auto_refresh: bool = True) -> httpx2.Client:
     """
-    Open a session with the user's cookies, or exit with a message.
+    Open a session with the user's cookies, or raise CommandError.
 
     Without auto_refresh the cookies are not tried out.
     """
@@ -195,11 +199,9 @@ def get_authenticated_session(auto_refresh: bool = True) -> httpx2.Client:
     try:
         saved = load_login(auth_config, "cookies")
     except CredentialError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
+        raise CommandError(str(e)) from e
     if not saved:
-        print("You are not logged in. Run `lahella login`.", file=sys.stderr)
-        sys.exit(1)
+        raise CommandError("You are not logged in. Run `lahella login`.")
     cookies = parse_cookies(saved)
 
     session = httpx2.Client(timeout=60.0)
@@ -222,8 +224,7 @@ def get_authenticated_session(auto_refresh: bool = True) -> httpx2.Client:
             print("Auth token expired, attempting refresh...", file=sys.stderr)
             new_cookies = try_refresh_token(session)
             if not new_cookies:
-                print("Please run `lahella login` to re-authenticate.", file=sys.stderr)
-                sys.exit(1)
+                raise CommandError("Please run `lahella login` to re-authenticate.")
             session.cookies.clear()
             session.cookies.update(new_cookies)
             _save_or_warn(new_cookies, auth_config)

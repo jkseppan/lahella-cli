@@ -151,7 +151,7 @@ def test_unpublish_does_not_need_the_file(server):
 
 
 def test_missing_file(server):
-    assert run("delete", "1", "--file", "other.yaml", ok=False, input="y\n").exit_code == 1
+    assert run("delete", "1", "--file", "other.yaml", ok=False, input="y\n").exit_code == 2
     assert not server.writes()
 
 

@@ -121,7 +121,7 @@ def test_failure_to_save(auth, keychain, browser, monkeypatch):
     before = auth.read_text()
     break_keychain(monkeypatch, "set_password")
     result = run("login", ok=False, input="secret\n")
-    assert result.exit_code == 1
+    assert result.exit_code == 2
     assert "denied" in result.output
     assert auth.read_text() == before
 
@@ -183,7 +183,7 @@ def test_refresh_that_cannot_be_saved(auth, server, monkeypatch):
 def test_denied_access(auth, server, monkeypatch):
     break_keychain(monkeypatch, "get_password")
     result = run("list", ok=False)
-    assert result.exit_code == 1
+    assert result.exit_code == 2
     assert "denied" in result.output
     assert not server.requests
 

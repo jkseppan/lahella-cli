@@ -559,7 +559,7 @@ def test_create_refuses_existing_key(server, events):
 
 
 def test_id_must_match(events):
-    assert run("push", "--id", "2", "--dry-run", ok=False).exit_code == 1
+    assert run("push", "--id", "2", "--dry-run", ok=False).exit_code == 2
     assert "own _key is 1" in run("push", "Alkeis", "--id", "2", "--dry-run", ok=False).output
 
 
@@ -651,7 +651,7 @@ def test_only_pictures_are_uploaded(server, new_events, tmp_path, path):
     (tmp_path / "fake.jpg").write_text("not a picture")
     replace(new_events, "photo.jpg", path)
     result = run("create", "1", ok=False)
-    assert result.exit_code == 1
+    assert result.exit_code == 2
     assert not server.writes()
 
 
@@ -772,7 +772,7 @@ def test_init_adds_only_what_git_does_not_ignore_yet(tmp_path, monkeypatch):
 def test_common_mistakes_stop_create(server, new_events, old, new, message):
     replace(new_events, old, new)
     result = run("create", "1", ok=False)
-    assert result.exit_code == 1
+    assert result.exit_code == 2
     assert message in result.output
     assert result.exception is None or isinstance(result.exception, SystemExit)
     assert not server.writes()
@@ -833,7 +833,7 @@ def test_malformed_files_get_a_clean_error(server, tmp_path, text, message):
     (tmp_path / "events.yaml").write_text(text)
     for command in (("validate",), ("push", "--dry-run",), ("create", "1")):
         result = run(*command, ok=False)
-        assert result.exit_code == 1
+        assert result.exit_code == 2
         assert isinstance(result.exception, SystemExit)
         assert message in result.output
 
