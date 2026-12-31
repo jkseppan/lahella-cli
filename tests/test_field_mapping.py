@@ -5,6 +5,8 @@ Test suite for field_mapping.py
 Run with: uv run pytest test_field_mapping.py -v
 """
 
+import time
+
 import pytest
 
 from lahella_cli.field_mapping import (
@@ -306,10 +308,9 @@ class TestDateTimestamp:
         # 1736892000000 == 2025-01-15T00:00:00+02:00 (Helsinki winter time)
         assert timestamp_to_date(1736892000000) == "2025-01-15"
 
+    @pytest.mark.skipif(not hasattr(time, "tzset"), reason="Windows cannot change it like this")
     def test_timezone_independent_of_system_tz(self, monkeypatch):
         """Result should not depend on the OS TZ environment variable."""
-        import time
-
         monkeypatch.setenv("TZ", "America/Los_Angeles")
         time.tzset()
         try:

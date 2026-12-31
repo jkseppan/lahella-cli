@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 import re
 import stat
 import subprocess
@@ -717,7 +718,8 @@ def test_init_protects_credentials(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".gitignore").write_text("*.log\n")
     CliRunner().invoke(cli, ["init"], input="a@example.com\n1\n")
-    assert stat.S_IMODE((tmp_path / "auth.yaml").stat().st_mode) == 0o600
+    if os.name == "posix":
+        assert stat.S_IMODE((tmp_path / "auth.yaml").stat().st_mode) == 0o600
     assert (tmp_path / ".gitignore").read_text() == "*.log\nauth.yaml\nauth.yaml.lock\n"
     assert run("validate", "--strict", "--file", "example.yaml").output.endswith(
         "1 event(s), 0 error(s), 0 warning(s)\n"
