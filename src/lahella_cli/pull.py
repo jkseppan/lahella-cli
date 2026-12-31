@@ -21,7 +21,7 @@ from ruamel.yaml.scalarstring import DoubleQuotedScalarString, ScalarString
 
 from .activity_diff import FieldDiff, diff_activities, values_equal, without_direction
 from .download_activities import convert_activity_to_yaml_schema, ensure_anchors_dump, set_merge_key
-from .field_mapping import LOCALES, explicit_regions, join_texts, text_parts
+from .field_mapping import LOCALES, explicit_regions, get_nested, join_texts, text_parts
 from .parts import split_edit
 from .update_payload import plan_update
 from .validate import plain
@@ -180,6 +180,18 @@ def pull_event(
     server = _server_version(activity)
     original = plain_events(text)
 
+    def goal(same: Same) -> tuple[dict, set[str], list[Edit]]:
+        # Always from the original file: a copy made on the way is not shared,
+        # so it no longer shows which group an edit belongs to.
+        event = parse_round_trip(source)[1]["events"][index]
+        new, keys = _adapt(event, server, differences(event, activity, group_id))
+        edits = _find_edits(event, new, keys, same)
+        chosen = [e for e in edits if e.group not in leave]
+        return _apply(plain(event), chosen), keys, [e for e in edits if e.group in leave]
+
+    source = text
+    wanted, _, left = goal(_same)
+
     # Writing everything again exactly is a last resort for differences that
     # looked insignificant one by one.
     open_diffs: list[FieldDiff] = []
@@ -187,21 +199,19 @@ def pull_event(
         yaml, config = parse_round_trip(text)
         event = config["events"][index]
         diffs = differences(event, activity, group_id)
-        new, keys = _adapt(event, server, diffs)
-        edits = _find_edits(event, new, keys, _same)
-        left = [e for e in edits if e.group in leave]
         open_diffs = [
             d
             for d in diffs
             if not any(_is_about(e, d) for e in left)
-            or any(_is_about(e, d) for e in edits if e.group not in leave)
+            or not _same("", _at(plain(event), d.path), _at(wanted, d.path))
         ]
         if not open_diffs:
             return text
         if same is None:
             break
-        chosen = [e for e in _find_edits(event, new, keys, same) if e.group not in leave]
-        _merge(event, _apply(plain(event), chosen), "", same, keys)
+        _adapt(event, server, diffs)
+        new, keys, _ = goal(same)
+        _merge(event, new, "", same, keys)
         ensure_anchors_dump(config)
         text = _restore_others(dump_to_string(yaml, config), index, original)
     paths = ", ".join(d.path for d in open_diffs)
@@ -471,6 +481,11 @@ def _apply(event: dict, edits: list[Edit]) -> dict:
     return event
 
 
+def _at(event: dict, path: str) -> Any:
+    """The value at the path of a diff, which counts places from one."""
+    return get_nested(event, re.sub(r"\[(\d+)\]", lambda m: f"[{int(m[1]) - 1}]", path))
+
+
 def _path(where: tuple) -> str:
     """The way the diffs write a path; they count places from one."""
     return "".join(f"[{k + 1}]" if isinstance(k, int) else f".{k}" for k in where).lstrip(".")
@@ -587,6 +602,11 @@ def _changed(
         return node
     if isinstance(new, str) and re.fullmatch(r"\d{1,2}:\d{2}", new):
         return DoubleQuotedScalarString(new)  # YAML 1.1 reads 18:00 as 1080
+    # A value from another reading of the file would define its anchor again.
+    if isinstance(new, ScalarString):
+        return type(new)(new)
+    if _anchor(new) and isinstance(new, (int, float)):
+        return type(new)(new)
     return new
 
 

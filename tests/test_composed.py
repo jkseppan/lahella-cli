@@ -1,6 +1,7 @@
 """Tests for texts that are written as lists of parts."""
 
 import copy
+import re
 import time
 
 import pytest
@@ -371,3 +372,39 @@ def test_warning_comes_before_the_question(server, path):
         activity["lockedAt"] = time.time() * 1000
     output = run("pull", ok=False, input="s\n").output
     assert output.index("may be unfinished") < output.index("Choose")
+
+
+def test_skipped_edit_in_a_block_that_gets_copied(server, path):
+    """The copy is not shared any more, but the answer still holds."""
+    text = path.read_text().replace(
+        "events:\n",
+        '  both: &both\n    description:\n      fi: ["<p>Loput</p>", *access]\nevents:\n',
+    )
+    text = re.sub(r"    description:\n      fi:\n        (?s:.*?)\*access\n", "", text)
+    path.write_text(text.replace("<<: *common", "<<: [*common, *both]"))
+    run("push", "--yes")
+    before = path.read_text()
+    fi = translations(server, "Aamu")["fi"]
+    fi["description"] = "<p>Muut</p><p>Esteetön</p>"
+
+    result = run("pull", ok=False, input="c\ns\n")
+    assert "*access, which 1 other" in result.output
+    assert "*both, which 1 other" in result.output
+    path.write_text(before)
+    run("pull", ok=False, input="o\ns\n")
+    assert path.read_text().count("Loput") == 2
+    assert path.read_text().count("Esteetön") == 1
+    assert "Muut" not in path.read_text()
+
+
+def test_event_that_inherits_from_the_edited_one_has_no_second_definition(server, path):
+    text = path.read_text()
+    text = text.replace("# The first one\n  - ", "# The first one\n  - &aamu\n    ")
+    path.write_text(text + "\n  - <<: *aamu\n    _key: null\n    title: {fi: Lapsi}\n")
+    fi = translations(server, "Aamu")["fi"]
+    fi["description"] = JOINED.replace("<p>Kohderyhmä</p>", "")
+    run("pull", input="o\n")
+    assert path.read_text().count("&target") == 1
+    events = YAML(typ="safe").load(path.read_text())["events"]
+    assert "<p>Kohderyhmä</p>" not in events[0]["description"]["fi"]
+    assert "<p>Kohderyhmä</p>" in events[2]["description"]["fi"]
