@@ -10,7 +10,7 @@ lahella() {
 }
 
 lahella --version
-printf 'nobody@example.com\n1\n\n' | lahella init
+printf 'nobody@example.com\n1\n' | lahella init
 lahella validate --file example.yaml
 lahella create 1 --file example.yaml --dry-run > payload.json
 grep -q '"traits"' payload.json

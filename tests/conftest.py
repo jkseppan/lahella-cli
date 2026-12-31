@@ -4,10 +4,12 @@ import copy
 import json
 
 import httpx2
+import keyring
 import pytest
 from click.testing import CliRunner
 
-from lahella_cli import auth_helper, options
+from keyring.backend import KeyringBackend
+from lahella_cli import auth_helper, credentials, options
 from lahella_cli.cli import cli
 from lahella_cli.field_mapping import date_to_timestamp
 
@@ -191,11 +193,40 @@ class FakeServer:
         return [r for r in self.requests if r[0] in ("PUT", "POST", "DELETE")]
 
 
+class MemoryKeyring(KeyringBackend):
+    priority = 1
+
+    def __init__(self):
+        super().__init__()
+        self.entries = {}
+
+    def get_password(self, service, username):
+        return self.entries.get(username)
+
+    def set_password(self, service, username, password):
+        self.entries[username] = password
+
+    def delete_password(self, service, username):
+        del self.entries[username]
+
+
+@pytest.fixture(autouse=True)
+def keychain(tmp_path_factory, monkeypatch):
+    """Protects the real keychain from the tests; returns the entries of a fake one."""
+    monkeypatch.setattr(credentials, "LOCK_FILE", tmp_path_factory.mktemp("lock") / "lock")
+    real = keyring.get_keyring()
+    fake = MemoryKeyring()
+    keyring.set_keyring(fake)
+    yield fake.entries
+    keyring.set_keyring(real)
+
+
 @pytest.fixture
 def server(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     auth = tmp_path / "auth.yaml"
-    auth.write_text("auth:\n  email: a@example.com\n  group_id: G1\n  cookies: AUTH_TOKEN=x\n")
+    auth.write_text("auth:\n  email: a@example.com\n  group_id: G1\n")
+    keyring.set_password(credentials.SERVICE, "a@example.com cookies", "AUTH_TOKEN=x")
     monkeypatch.setattr(auth_helper, "AUTH_FILE", auth)
     monkeypatch.setattr(auth_helper, "AUTH_LOCK_FILE", tmp_path / "auth.yaml.lock")
     fake = FakeServer()

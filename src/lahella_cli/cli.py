@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unified ``lahella`` command-line interface.
 
-A single click group with subcommands (init, login, auth, list, download,
+A single click group with subcommands (init, login, logout, auth, list, download,
 create, push, pull, delete) replacing the old collection of ``lahella-*`` scripts.
 """
 
@@ -21,11 +21,21 @@ from ruamel.yaml.error import YAMLError
 
 from . import __version__
 from .activity_diff import format_diffs
-from .auth_helper import BASE_URL, get_authenticated_session, load_auth_config
+from .auth_helper import (
+    BASE_URL,
+    forget_login,
+    get_authenticated_session,
+    load_auth_config,
+    load_login,
+    save_login,
+    save_password,
+    uses_file,
+)
 from .create_course import (
     create_activity,
     upload_image_for_course,
 )
+from .credentials import CredentialError, check_keychain
 from .delete import delete_activity, has_ended, save_copy, unpublish_activity
 from .download_activities import (
     build_yaml_document,
@@ -355,19 +365,7 @@ def init() -> None:
     group_id = click.prompt(
         "Group ID (find it at https://hallinta.lahella.fi/en-GB/groups)"
     )
-    click.echo(
-        "Password is optional. If you leave it blank, `lahella login` will "
-        "prompt for it and it will not be stored on disk."
-    )
-    password = click.prompt(
-        "Password (optional)", default="", hide_input=True, show_default=False
-    )
-
-    auth: dict = {"email": email}
-    if password:
-        auth["password"] = password
-    auth["group_id"] = str(group_id)
-    auth["cookies"] = ""
+    auth = {"email": email.strip(), "group_id": str(group_id).strip()}
 
     yaml = YAML()
     write_atomic(AUTH_FILE, dump_to_string(yaml, {"auth": auth}), private=True)
@@ -389,18 +387,73 @@ def init() -> None:
 
 
 @cli.command()
-def login() -> None:
-    """Log in with a headless browser and save the cookies."""
+@click.option(
+    "--insecure-storage",
+    is_flag=True,
+    help="Save the cookies in auth.yaml, for systems with no keychain.",
+)
+def login(insecure_storage: bool) -> None:
+    """Log in with a headless browser and save the cookies.
+
+    The cookies go to the system keychain, and so does the password if you
+    want. All folders that have the same email in auth.yaml share them.
+    """
     from . import login as login_module  # imports Playwright, which is slow
 
     if not AUTH_FILE.exists():
         raise click.ClickException("No auth.yaml here. Run `lahella init` first.")
-    email, password = login_module.load_credentials()
+    auth_cfg = load_auth_config()
+    email = auth_cfg.get("email")
     if not email:
         raise click.ClickException("No email set in auth.yaml. Run `lahella init`.")
+    in_file = insecure_storage or uses_file(auth_cfg)
+    try:
+        if in_file:
+            password = auth_cfg.get("password")
+        else:
+            check_keychain()
+            password = load_login(auth_cfg, "password")
+    except CredentialError as e:
+        raise click.ClickException(
+            f"{e}. With --insecure-storage the cookies are saved in {AUTH_FILE}, where "
+            "other programs can read them."
+        ) from e
+
+    is_new = not password
     if not password:
         password = click.prompt("Password", hide_input=True)
-    login_module.login(email, password)
+    try:
+        cookies = login_module.login(str(email), str(password))
+        save_login(cookies, in_file=in_file)
+    except login_module.LoginFailedError as e:
+        hint = "" if is_new else " If you have changed the password, run `lahella logout` first."
+        raise click.ClickException(f"{e}{hint}") from e
+    except CredentialError as e:
+        raise click.ClickException(f"You are not logged in: {e}") from e
+    click.echo(f"Saved the login in {AUTH_FILE if in_file else 'the system keychain'}.")
+
+    if is_new and not in_file:
+        try:
+            if click.confirm("Save also the password there, for the next time?"):
+                save_password(auth_cfg, password)
+        except click.Abort:
+            click.echo()  # there is nobody to ask
+        except CredentialError as e:
+            raise click.ClickException(f"The password was not saved: {e}") from e
+
+
+@cli.command()
+def logout() -> None:
+    """Remove your cookies and password from this computer.
+
+    This logs out also the other folders that have the same email in
+    auth.yaml. The email and the group ID stay in the file.
+    """
+    try:
+        found = forget_login()
+    except CredentialError as e:
+        raise click.ClickException(str(e)) from e
+    click.echo("Logged out." if found else "You were not logged in.")
 
 
 @cli.command()

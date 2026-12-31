@@ -1,39 +1,25 @@
 #!/usr/bin/env python3
 """
-Automate login to hallinta.lahella.fi and update auth.yaml with fresh cookies.
+Automate login to hallinta.lahella.fi.
 
 Used by the ``lahella login`` subcommand.
 """
 
-import sys
 import time
-from pathlib import Path
 
-from ruamel.yaml import YAML
 from playwright.sync_api import sync_playwright
 
-from .auth_helper import parse_cookies, update_cookies_in_file
+from .auth_helper import parse_cookies
 
-AUTH_FILE = Path.cwd() / "auth.yaml"
 LOGIN_URL = "https://hallinta.lahella.fi/login"
 
 
-def load_credentials() -> tuple[str | None, str | None]:
-    """Load email and password from auth.yaml.
-
-    Returns (email, password); either may be None if not set in the file.
-    The password is optional here: ``lahella login`` prompts for it when
-    missing so it never has to be stored on disk.
-    """
-    yaml = YAML()
-    with open(AUTH_FILE) as f:
-        config = yaml.load(f)
-    auth = config.get("auth", {})
-    return auth.get("email"), auth.get("password")
+class LoginFailedError(Exception):
+    pass
 
 
-def login(email: str, password: str) -> None:
-    """Perform login and extract cookies, writing them to auth.yaml."""
+def login(email: str, password: str) -> dict:
+    """Perform login and return the cookies."""
     print(f"Logging in as {email}...")
 
     with sync_playwright() as p:
@@ -51,10 +37,12 @@ def login(email: str, password: str) -> None:
         try:
             page.wait_for_url(lambda url: "login" not in url, timeout=30000)
             print("Login successful!")
-        except Exception:
-            print("Login failed - check credentials or CAPTCHA might have triggered")
+        except Exception as e:
             browser.close()
-            sys.exit(1)
+            raise LoginFailedError(
+                "Login failed. Check the email and the password; "
+                "it may also be that the website showed a CAPTCHA."
+            ) from e
 
         # Allow time for tokens to be stored
         time.sleep(1)
@@ -76,9 +64,6 @@ def login(email: str, password: str) -> None:
 
         browser.close()
 
-        if cookie_parts:
-            update_cookies_in_file(parse_cookies(";".join(cookie_parts)))
-            print("Cookies extracted and saved!")
-        else:
-            print("Warning: No auth cookies found. Login may have failed.")
-            sys.exit(1)
+        if not cookie_parts:
+            raise LoginFailedError("No auth cookies found, so the login may have failed.")
+        return parse_cookies(";".join(cookie_parts))

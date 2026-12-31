@@ -3,7 +3,7 @@
 Create a course listing on lahella.fi using their API.
 
 Library functions backing the ``lahella create`` subcommand. The user must be
-authenticated (run ``lahella login``) so that auth cookies are in auth.yaml.
+authenticated (run ``lahella login``) so that there are cookies.
 """
 
 import mimetypes

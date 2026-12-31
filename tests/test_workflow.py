@@ -716,7 +716,7 @@ def test_unknown_fields_are_reported(server):
 def test_init_protects_credentials(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".gitignore").write_text("*.log\n")
-    CliRunner().invoke(cli, ["init"], input="a@example.com\n1\n\n")
+    CliRunner().invoke(cli, ["init"], input="a@example.com\n1\n")
     assert stat.S_IMODE((tmp_path / "auth.yaml").stat().st_mode) == 0o600
     assert (tmp_path / ".gitignore").read_text() == "*.log\nauth.yaml\nauth.yaml.lock\n"
     assert run("validate", "--strict", "--file", "example.yaml").output.endswith(
@@ -731,7 +731,7 @@ def test_init_adds_only_what_git_does_not_ignore_yet(tmp_path, monkeypatch):
     folder = tmp_path / "lahella"
     folder.mkdir()
     monkeypatch.chdir(folder)
-    CliRunner().invoke(cli, ["init"], input="a@example.com\n1\n\n")
+    CliRunner().invoke(cli, ["init"], input="a@example.com\n1\n")
     assert (folder / "auth.yaml").exists()
     assert not (folder / ".gitignore").exists()
 

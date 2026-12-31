@@ -842,6 +842,7 @@ class TestSessionResourceManagement:
         auth_file.write_text("""
 auth:
   group_id: "test-group"
+  storage: file
   cookies: "AUTH_TOKEN_X=test;REFRESH_TOKEN_X=test;EXP_X=9999999999"
 """)
 
@@ -860,75 +861,6 @@ auth:
                 assert hasattr(session, 'post')
             # After exiting context, session should be closed
             assert session.is_closed
-        finally:
-            auth_helper.AUTH_FILE = original_auth_file
-
-
-class TestTokenRefreshFileLocking:
-    """Tests for Issue 3: Race condition in token refresh (file locking)."""
-
-    def test_concurrent_token_refresh_uses_file_locking(self, tmp_path):
-        """Test that token refresh uses file locking to prevent race conditions.
-
-        This test verifies that the auth helper uses file locking when updating
-        the auth.yaml file to prevent TOCTOU race conditions.
-        """
-        import threading
-
-        # Create a mock auth.yaml
-        auth_file = tmp_path / "auth.yaml"
-        auth_file.write_text("""
-auth:
-  group_id: "test-group"
-  cookies: "AUTH_TOKEN_X=old;REFRESH_TOKEN_X=old;EXP_X=9999999999"
-""")
-
-        from lahella_cli.auth_helper import update_cookies_in_file
-
-        import lahella_cli.auth_helper as auth_helper
-        original_auth_file = auth_helper.AUTH_FILE
-        auth_helper.AUTH_FILE = auth_file
-
-        results = []
-        errors = []
-
-        def update_cookies_thread(thread_id: int):
-            """Thread that updates cookies."""
-            try:
-                cookies = {
-                    f"AUTH_TOKEN_{thread_id}": f"value_{thread_id}",
-                    f"REFRESH_TOKEN_{thread_id}": f"refresh_{thread_id}",
-                }
-                update_cookies_in_file(cookies)
-                results.append(thread_id)
-            except Exception as e:
-                errors.append((thread_id, e))
-
-        try:
-            # Start multiple threads that try to update cookies concurrently
-            threads = []
-            for i in range(5):
-                t = threading.Thread(target=update_cookies_thread, args=(i,))
-                threads.append(t)
-
-            for t in threads:
-                t.start()
-
-            for t in threads:
-                t.join(timeout=5.0)
-
-            # All threads should complete without errors
-            assert len(errors) == 0, f"Errors occurred: {errors}"
-            assert len(results) == 5, f"Not all threads completed: {results}"
-
-            # The file should still be valid YAML after concurrent updates
-            from ruamel.yaml import YAML
-            yaml = YAML()
-            with open(auth_file) as f:
-                config = yaml.load(f)
-
-            assert "auth" in config
-            assert "cookies" in config["auth"]
         finally:
             auth_helper.AUTH_FILE = original_auth_file
 

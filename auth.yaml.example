@@ -3,6 +3,5 @@
 
 auth:
   email: someone@example.com
-  password: trustno1
   group_id: "1234567890"
-  # login.py will add session cookies here
+  # `lahella login` saves the cookies in the system keychain

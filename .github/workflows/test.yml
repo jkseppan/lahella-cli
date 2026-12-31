@@ -42,3 +42,27 @@ jobs:
 
       - name: Try the built package
         run: scripts/smoke-test.sh dist/*.whl
+
+  # Also try the real keychain of each system.
+  keychain:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            tests: tests
+          - os: windows-latest
+            tests: tests/test_credentials.py
+    runs-on: ${{ matrix.os }}
+    env:
+      LAHELLA_TEST_KEYCHAIN: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Run tests
+        run: uv run --locked pytest -v ${{ matrix.tests }}
