@@ -12,7 +12,9 @@ from pathlib import Path
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq, merge_attrib
+from ruamel.yaml.error import YAMLError
 from ruamel.yaml.mergevalue import MergeValue
+from ruamel.yaml.nodes import MappingNode
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from . import __version__
@@ -35,6 +37,38 @@ SCHEMA_URL = (
 )
 
 
+def _section_span(text: str, key: str) -> tuple[int, int] | None:
+    """Where a top-level key and its value are in a YAML text, up to the next key."""
+    root = YAML().compose(text)
+    if not isinstance(root, MappingNode) or root.flow_style:
+        return None
+    starts = {key_node.value: key_node.start_mark.index for key_node, _ in root.value}
+    if key not in starts:
+        return None
+    start = starts[key]
+    return start, min((s for s in starts.values() if s > start), default=len(text))
+
+
+def _restore_defaults(text: str, original: str | None) -> str:
+    """Replace the defaults section by the user's own text.
+
+    A YAML dump normalizes the layout, and loses some comments and anchor names.
+    """
+    span = _section_span(text, "defaults")
+    if original is None or span is None:
+        return text
+    start, end = span
+    if not original.endswith("\n"):
+        original += "\n"
+    restored = text[:start] + original + text[end:]
+    try:
+        YAML().load(restored)
+    except YAMLError:
+        # The section can depend on the rest of its file, such as an anchor above it.
+        return text
+    return restored
+
+
 class TemplateMatcher:
     """Matches downloaded data against templates from events.yaml."""
 
@@ -43,6 +77,7 @@ class TemplateMatcher:
         self.anchors: dict[str, CommentedMap] = {}
         self.events_key: str = "events"
         self._template_defaults: CommentedMap | None = None
+        self.defaults_text: str | None = None
         self._load_defaults(events_file)
 
     def _load_defaults(self, events_file: Path) -> None:
@@ -51,12 +86,15 @@ class TemplateMatcher:
             return
 
         yaml = YAML()
-        with open(events_file, encoding="utf-8") as f:
-            config = yaml.load(f)
+        yaml.preserve_quotes = True
+        text = events_file.read_text(encoding="utf-8")
+        config = yaml.load(text)
 
         defaults = (config or {}).get("defaults") or CommentedMap()
         self.defaults = defaults
         self._template_defaults = defaults
+        if defaults and (span := _section_span(text, "defaults")):
+            self.defaults_text = text[slice(*span)]
 
         self._extract_all_anchors(defaults)
 
@@ -512,7 +550,7 @@ def build_yaml_document(activities: list, templates: Path, schema: str = SCHEMA_
     result.yaml_set_start_comment(f"yaml-language-server: $schema={schema}")
     result["defaults"] = defaults
     result[matcher.events_key] = processed_events
-    text = dump_to_string(yaml, result)
+    text = _restore_defaults(dump_to_string(yaml, result), matcher.defaults_text)
 
     # Templates are only a convenience. Read the result back, and spell out
     # any event that does not come back exactly as the server has it.
@@ -522,7 +560,9 @@ def build_yaml_document(activities: list, templates: Path, schema: str = SCHEMA_
         if diff_activities(copy, event):
             processed_events[i] = event
             changed = True
-    return dump_to_string(yaml, result) if changed else text
+    if changed:
+        text = _restore_defaults(dump_to_string(yaml, result), matcher.defaults_text)
+    return text
 
 
 def report_surprises(activities: list) -> None:
