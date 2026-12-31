@@ -130,6 +130,37 @@ def test_inherited_fields_and_lists(server, created):
     assert "# Tuesday" in created.read_text()
 
 
+def next_event_follows_its_comment(text):
+    lines = text.splitlines()
+    at = lines.index("  # The second one")
+    return lines[at - 1] == "" and lines[at + 1] == "  - _key: '101'"
+
+
+def test_a_new_field_in_the_last_block_stays_above_the_next_comment(server, created):
+    traits(server)["channels"][0]["events"][0]["recurrence"]["exclude"] = [1803852000000]
+    removed, _ = pull(created)
+    assert removed == []
+    assert next_event_follows_its_comment(created.read_text())
+    assert "# Tuesday\n      exclude:" in created.read_text()
+
+
+def test_a_new_field_of_the_event_stays_above_the_next_comment(server, created):
+    traits(server)["channels"][0]["translations"]["fi"]["registration"] = "<p>Tule vaan</p>"
+    removed, _ = pull(created)
+    assert removed == []
+    assert next_event_follows_its_comment(created.read_text())
+
+
+def test_removing_the_last_field_keeps_the_next_comment(server, created):
+    traits(server)["channels"][0]["events"][0]["recurrence"]["exclude"] = [1803852000000]
+    pull(created)
+    traits(server)["channels"][0]["events"][0]["recurrence"]["exclude"] = []
+    pull(created)
+    assert "exclude" not in created.read_text()
+    assert next_event_follows_its_comment(created.read_text())
+    assert "# Tuesday\n\n  # The second one" in created.read_text()
+
+
 def test_a_second_place_and_back(server, created):
     original = created.read_text()
     t = traits(server)

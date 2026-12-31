@@ -9,7 +9,6 @@ import re
 import sys
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq, merge_attrib
@@ -27,25 +26,13 @@ from .field_mapping import (
     timestamp_to_date,
 )
 from .update_payload import hidden_content, unknown_fields
-from .yaml_file import dump_to_string
+from .yaml_file import dump_to_string, ensure_anchors_dump
 
 EVENTS_FILE = Path("events.yaml")
 SCHEMA_URL = (
     "https://raw.githubusercontent.com/jkseppan/lahella-cli/"
     f"v{__version__}/src/lahella_cli/schema.json"
 )
-
-
-def ensure_anchors_dump(obj: Any) -> None:
-    """Keep the names of all anchors, even of those that are not used any more."""
-    if getattr(obj, "anchor", None) and obj.anchor.value:
-        obj.yaml_set_anchor(obj.anchor.value, always_dump=True)
-    if isinstance(obj, dict):
-        for value in obj.values():
-            ensure_anchors_dump(value)
-    elif isinstance(obj, list):
-        for item in obj:
-            ensure_anchors_dump(item)
 
 
 class TemplateMatcher:

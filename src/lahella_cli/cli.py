@@ -74,6 +74,7 @@ from .update_payload import build_payload, plan_update, problems_after_sending
 from .validate import check_document, describe_schedule, new_problems, validate_event
 from .yaml_file import (
     RoundTripYAML,
+    append_keys,
     dump_to_string,
     load_round_trip,
     replace_text,
@@ -273,8 +274,7 @@ def _find_image(event: dict, file_: Path) -> PendingImage | None:
 
 def _remember_image(event: dict, image: PendingImage, photo_id: str) -> None:
     """Note in the YAML which file the server's picture came from."""
-    event["image"]["id"] = photo_id
-    event["image"]["sha256"] = image.sha256
+    append_keys(event["image"], {"id": photo_id, "sha256": image.sha256})
 
 
 def _schedule_lines(event: dict) -> list[str]:

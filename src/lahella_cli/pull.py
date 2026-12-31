@@ -25,7 +25,7 @@ from .field_mapping import LOCALES, explicit_regions, get_nested, join_texts, te
 from .parts import split_edit
 from .update_payload import plan_update
 from .validate import plain
-from .yaml_file import dump_to_string, parse_round_trip
+from .yaml_file import dump_to_string, lines_after_stay, parse_round_trip
 
 Same = Callable[[str, Any, Any], bool]
 
@@ -549,15 +549,16 @@ def _merge(node: CommentedMap, new: dict, path: str, same: Same, keys: set[str])
 
     own = {k for k, _ in node.non_merged_items()}
     old = dict(node.items())
-    for key in old:
-        below = f"{path}.{key}" if path else key
-        if key in keys and new.get(key) is None and not same(below, old[key], None):
-            _remove(node, key)
-    for key, value in new.items():
-        below = f"{path}.{key}" if path else key
-        if key not in keys or value is None or same(below, old.get(key), value):
-            continue
-        node[key] = _changed(old.get(key), value, below, same, private=key in own)
+    with lines_after_stay(node):
+        for key in old:
+            below = f"{path}.{key}" if path else key
+            if key in keys and new.get(key) is None and not same(below, old[key], None):
+                _remove(node, key)
+        for key, value in new.items():
+            below = f"{path}.{key}" if path else key
+            if key not in keys or value is None or same(below, old.get(key), value):
+                continue
+            node[key] = _changed(old.get(key), value, below, same, private=key in own)
 
 
 def _changed(
