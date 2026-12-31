@@ -12,6 +12,8 @@ _SIGNATURES = (
     (b"MM\x00*", "image/tiff"),
 )
 
+MAX_SIZE = 5 * 1024 * 1024
+
 
 @dataclass
 class PendingImage:
@@ -32,8 +34,9 @@ def pending_image(event: dict, base_dir: Path) -> PendingImage | None:
     """
     Return the picture that an event needs uploaded, if any.
 
-    Raises ValueError if image.path does not lead to a supported picture;
-    uploaded files may become public, so nothing else is ever sent.
+    Raises ValueError if image.path does not lead to a supported picture
+    (uploaded files may become public, so nothing else is ever sent) or if the
+    picture is too large to upload.
     """
     image = event.get("image") or {}
     if not image.get("path"):
@@ -46,4 +49,6 @@ def pending_image(event: dict, base_dir: Path) -> PendingImage | None:
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     if image.get("id") and image.get("sha256") == digest:
         return None
+    if path.stat().st_size > MAX_SIZE:
+        raise ValueError(f"image is larger than {MAX_SIZE // 1024**2} MB: {path}")
     return PendingImage(path, digest)

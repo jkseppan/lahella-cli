@@ -20,9 +20,11 @@ from jsonschema import Draft7Validator
 from .field_mapping import (
     CONTINUOUS,
     LOCALES,
+    explicit_regions,
     extract_html_text,
     get_nested,
     join_texts,
+    regions_from_address,
     text_parts,
 )
 from .options import Options
@@ -74,7 +76,15 @@ def _event_validator(options: Options | None) -> Any:
 
 
 def _suggest(word: Any, options: list) -> str:
-    close = difflib.get_close_matches(str(word), [str(o) for o in options], n=1, cutoff=0.6)
+    codes = [str(o) for o in options]
+    language = str(word).partition("-")[0]
+    # Some languages have a country in their code and some do not. By its letters,
+    # fi is closer to fisl than to fi-FI, and sv-SE to se-SE, which is another language.
+    close = (
+        [c for c in codes if c.startswith(f"{word}-")]
+        or [c for c in codes if c == language]
+        or difflib.get_close_matches(str(word), codes, n=1, cutoff=0.6)
+    )
     if close:
         return f"; did you mean {close[0]!r}?"
     if len(options) <= 12:
@@ -119,7 +129,11 @@ def _describe(error: Any) -> list[str]:
             return [f"{where}: {value!r} has the wrong form{suffix}"]
         case "required":
             missing = [k for k in error.validator_value if k not in value]
-            return [f"{where}: missing {', '.join(missing)}"]
+            others = ", ".join(k for k in missing if k != "pricing")
+            messages = [f"{where}: missing {others}"] if others else []
+            if "pricing" in missing:
+                messages.append("pricing: missing; set type: free or type: paid")
+            return messages
         case _:
             return [f"{where}: {error.message}"]
 
@@ -159,7 +173,9 @@ def describe_schedule(schedule: dict) -> str:
     days = sessions(schedule)
     if not days:
         return f"{times}: no sessions"
-    return f"{times}: {len(days)} session(s), {days[0]} to {days[-1]}"
+    per_weekday = Counter(w["weekday"] for w in schedule["weekly"])
+    count = sum(per_weekday[day.isoweekday()] for day in days)
+    return f"{times}: {count} session(s), {days[0]} to {days[-1]}"
 
 
 def check_document(config: Any) -> list[str]:
@@ -302,7 +318,8 @@ def validate_event(event: dict, options: Options | None = None) -> Report:
     malformed = set()
     found = _event_validator(options).iter_errors(event)
     for error in sorted(found, key=lambda e: str(e.absolute_path)):
-        report.errors += _describe(error)
+        # There is a separate error for each missing field, but one message about them all.
+        report.errors += [m for m in _describe(error) if m not in report.errors]
         malformed.add(tuple(error.absolute_path))
     _check_parts(event, "", report)
     event = join_texts(event)
@@ -341,6 +358,8 @@ def validate_event(event: dict, options: Options | None = None) -> Report:
         if isinstance(channel, dict):
             path = ("channels", i) if event.get("channels") else ()
             _check_channel(event, channel, path, under, report)
+    if options and all(is_sound(name) for name in ("regions", "location", "channels")):
+        _check_derived_regions(event, options, report)
 
     pricing = under(event.get("pricing"), "pricing")
     texts = {k: under(event.get(k), k) for k in ("title", "summary", "description")}
@@ -393,6 +412,22 @@ def _check_channel(
         registration.get(k) for k in ("url", "email", "phone", "info")
     ):
         report.warnings.append(f"{prefix}registration: required, but no way to register")
+
+
+def _check_derived_regions(event: dict, options: Options, report: Report) -> None:
+    if explicit_regions(event) is not None:
+        return
+    known = options.labels["regionOption"]
+    for i, channel in enumerate(event.get("channels") or [event], 1):
+        prefix = f"channels[{i}]." if event.get("channels") else ""
+        for region in regions_from_address(channel):
+            if region not in known:
+                city = channel["location"]["address"]["city"]
+                report.warnings.append(
+                    f"{prefix}location.address.city: {city!r} gives the region {region}, "
+                    "which Lähellä.fi does not have; spell the city as in "
+                    "`lahella options regions`, or set regions"
+                )
 
 
 def _check_texts(texts: dict[str, dict], required_locales: list[str], report: Report) -> None:

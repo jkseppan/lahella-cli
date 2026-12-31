@@ -477,7 +477,8 @@
     "event": {
       "type": "object",
       "required": [
-        "title"
+        "title",
+        "pricing"
       ],
       "properties": {
         "_key": {

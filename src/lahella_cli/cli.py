@@ -703,7 +703,7 @@ def schema_cmd(output: Path | None) -> None:
     show_default=True,
     help="Local events YAML file.",
 )
-@click.option("--dry-run", is_flag=True, help="Build and print the payload; make no network calls.")
+@click.option("--dry-run", is_flag=True, help="Print the payload; send nothing and need no login.")
 def create(selector: str, file_: Path, dry_run: bool) -> None:
     """Create an activity on the server from a local event.
 

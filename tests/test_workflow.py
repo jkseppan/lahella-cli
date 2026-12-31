@@ -17,8 +17,10 @@ from ruamel.yaml import YAML
 from lahella_cli.cli import cli
 from lahella_cli.download_activities import convert_activity_to_yaml_schema
 from lahella_cli.field_mapping import SpecialCases, date_to_timestamp, datetime_to_timestamp
+from lahella_cli.images import MAX_SIZE
+from lahella_cli.options import load_options
 from lahella_cli.update_payload import SERVER_ONLY_KEYS, plan_update, unknown_fields
-from lahella_cli.validate import sessions, validate_event
+from lahella_cli.validate import describe_schedule, sessions, validate_event
 
 
 def replace(path, old, new, count=1):
@@ -655,6 +657,17 @@ def test_only_pictures_are_uploaded(server, new_events, tmp_path, path):
     assert not server.writes()
 
 
+def test_picture_size_is_limited(server, new_events, tmp_path):
+    picture = tmp_path / "photo.jpg"
+    picture.write_bytes(b"\xff\xd8\xff\xe0".ljust(MAX_SIZE, b"x"))
+    run("validate")
+    with picture.open("ab") as f:
+        f.write(b"x")
+    assert "error: image is larger than 5 MB: photo.jpg" in run("validate", ok=False).output
+    assert run("create", "1", ok=False).exit_code == 2
+    assert not server.writes()
+
+
 def test_dry_run_names_the_picture(server, new_events):
     assert "Would upload photo.jpg" in run("create", "1", "--dry-run").output
 
@@ -753,6 +766,9 @@ def test_init_adds_only_what_git_does_not_ignore_yet(tmp_path, monkeypatch):
         ('"02100"', "02100", "put it in quotes"),
         ('"18:00"', '"18.00"', "wrong form"),
         ("ht_urheilu", "ht_urheily", "did you mean 'ht_urheilu'"),
+        ("[fi-FI]", "[fi]", "did you mean 'fi-FI'"),
+        ("[fi-FI]", "[sv-SE]", "did you mean 'sv'"),
+        ("[fi-FI]", "[en-GB]", "did you mean 'en'"),
         ("ht_urheilu", "tt_asuminen", "does not belong to type hobby"),
         ("title: {fi: Uusi kurssi}", "title: Uusi kurssi", "needs a language"),
         ('    end_date: "2027-05-04"\n', "", "needs either date"),
@@ -781,6 +797,60 @@ def test_common_mistakes_stop_create(server, new_events, old, new, message):
 def test_exclude_without_session_warns(new_events):
     replace(new_events, "    weekly:", '    exclude: ["2027-02-14"]\n    weekly:')
     assert "exclude 2027-02-14 (Sun) has no session" in run("validate").output
+
+
+def test_events_say_whether_they_are_free(server, new_events):
+    replace(new_events, "  pricing: {type: free}\n", "")
+    message = "error: pricing: missing; set type: free or type: paid\n"
+    assert run("validate", ok=False).output.count(message) == 1
+    assert message in run("create", "1", "--dry-run", ok=False).output
+    assert message in run("create", "1", ok=False).output
+    assert not server.writes()
+
+
+def test_missing_pricing_is_never_sent_as_paid(server, events):
+    edit(events, lambda e: (e.pop("pricing"), e["title"].update(fi="Uusi nimi")))
+    result = run("push", "1", "--yes", ok=False)
+    assert "Uusi nimi: error: pricing: missing; set type" in result.output
+    assert not server.writes()
+
+
+@pytest.mark.parametrize("pricing", [None, ["paid"], ["free"]])
+def test_push_accepts_the_pricing_on_the_server(server, tmp_path, pricing):
+    traits = server.db["1"]["traits"]
+    if pricing:
+        traits["pricing"] = pricing
+    else:
+        del traits["pricing"]
+    run("download", "-o", "events.yaml")
+    edit(tmp_path / "events.yaml", lambda e: e["title"].update(fi="Uusi nimi"))
+    assert "pricing" not in run("push", "1", "--yes").output
+    assert server.db["1"]["traits"].get("pricing") == pricing
+
+
+def test_each_missing_field_is_mentioned_once():
+    report = validate_event({"schedule": ONE_OFF, "location": {"address": {"city": "Espoo"}}})
+    assert report.errors.count("event: missing title") == 1
+    assert report.errors.count("location.address: missing postal_code, state") == 1
+
+
+def test_unknown_city_is_noticed(new_events, monkeypatch):
+    warning = "location.address.city: 'Esbo' gives the region city/FI/Esbo, which"
+    replace(new_events, "city: Espoo", "city: Esbo")
+    assert f"warning: {warning}" in run("validate").output
+    replace(new_events, "  location:\n", "  location:\n    regions: [city/FI/Espoo]\n")
+    assert "gives the region" not in run("validate").output
+
+    event = YAML(typ="safe").load(NEW_EVENTS)["events"][0]
+    event["location"]["address"]["city"] = "Esbo"
+    assert validate_event(event).warnings == []
+    place = {"location": event.pop("location"), "schedule": event.pop("schedule")}
+    event["channels"] = [place, place]
+    found = validate_event(event, load_options()).warnings
+    assert [w.split(",")[0] for w in found] == [
+        f"channels[{i}].{warning.split(',')[0]}" for i in (1, 2)
+    ]
+    assert validate_event(event | {"regions": []}, load_options()).warnings == []
 
 
 def test_long_texts_are_noticed(new_events):
@@ -813,6 +883,20 @@ def test_sessions_follow_calendar_weeks():
         "weekly": [{"weekday": 3, "start_time": "18:00", "end_time": "19:30"}],
     }
     assert [str(d) for d in sessions(schedule)] == ["2026-01-21", "2026-02-04", "2026-02-18"]
+
+
+def test_all_sessions_of_a_day_are_counted():
+    schedule = {
+        "start_date": "2027-01-12",
+        "end_date": "2027-01-26",
+        "exclude": ["2027-01-19"],
+        "weekly": [
+            {"weekday": 2, "start_time": "10:00", "end_time": "11:00"},
+            {"weekday": 2, "start_time": "18:00", "end_time": "19:30"},
+            {"weekday": 4, "start_time": "18:00", "end_time": "19:30"},
+        ],
+    }
+    assert describe_schedule(schedule).endswith(": 6 session(s), 2027-01-12 to 2027-01-26")
 
 
 @pytest.mark.parametrize(

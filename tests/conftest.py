@@ -26,7 +26,7 @@ METADATA = {
         "hobbyFormat": _values("hm_ryhmat", "hm_harrastukset"),
         "supportFormat": _values("tm_vertaistuki"),
         "voluntaryFormat": _values("vm_vertaistuki"),
-        "locale": _values("fi-FI", "sv", "en"),
+        "locale": _values("fisl", "fi-FI", "sv", "en", "se-SE"),
         "accessibility": _values("ac_unknow", "ac_parking"),
         "gender": _values("gender", "male", "female", "other"),
         "country": [{"country": "FI", "label": "Suomi"}],
