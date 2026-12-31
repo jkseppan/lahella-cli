@@ -1,5 +1,3 @@
-# Justfile for lahella-automation
-
 # Run all tests (pytest + type checking)
 test:
     uv run pytest -v

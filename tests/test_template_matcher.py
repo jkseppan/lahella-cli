@@ -1,10 +1,5 @@
-#!/usr/bin/env python3
 """
-Test suite for TemplateMatcher in download_activities.py
-
-Tests that downloaded courses preserve anchor names and structure from template.
-
-Run with: uv run pytest test_template_matcher.py -v
+Tests for TemplateMatcher: downloads keep the anchors of the user's own file.
 """
 
 import io
@@ -48,7 +43,7 @@ courses:
 
 @pytest.fixture
 def full_template(tmp_path):
-    """Create a template file matching courses.yaml structure."""
+    """Create a template file with the usual kinds of anchors."""
     content = """\
 defaults:
   course: &event_defaults
@@ -112,7 +107,7 @@ courses:
 
 
 # =============================================================================
-# PHASE 1: PRESERVE ANCHOR NAMES
+# ANCHOR NAMES
 # =============================================================================
 
 
@@ -225,7 +220,7 @@ courses: []
 
 
 # =============================================================================
-# PHASE 2: USE ALIASES IN OUTPUT
+# ALIASES
 # =============================================================================
 
 
@@ -359,7 +354,7 @@ class TestAliasOutput:
 
 
 # =============================================================================
-# PHASE 3: PRESERVE DEFAULTS STRUCTURE
+# STRUCTURE OF THE DEFAULTS
 # =============================================================================
 
 

@@ -1,8 +1,5 @@
-#!/usr/bin/env python3
 """
 Tests for download_activities.py and create_course.py with mocked API.
-
-Run with: uv run pytest test_api.py -v
 """
 
 import json
@@ -197,7 +194,7 @@ def mock_auth():
 
 @pytest.fixture
 def sample_events_yaml_txt():
-    """Sample courses.yaml content."""
+    """Sample events.yaml content."""
     return """
 defaults:
   event: &event_defaults
@@ -824,13 +821,8 @@ class TestEndToEndCreate:
         assert body["traits"]["translations"]["fi"]["name"] == "Taiji-kurssi"
 
 
-# =============================================================================
-# ISSUE TESTS - These test specific bugs that need to be fixed
-# =============================================================================
-
-
 class TestSessionResourceManagement:
-    """Tests for Issue 1: HTTP session resource management."""
+    """Sessions must not leave connections open."""
 
     def test_get_authenticated_session_supports_context_manager(self, tmp_path):
         """Test that get_authenticated_session() can be used as a context manager.
@@ -866,7 +858,7 @@ auth:
 
 
 class TestImageUploadErrorHandling:
-    """Tests for Issue 4: Missing error handling for image upload."""
+    """A failed or mislabelled upload must not go unnoticed."""
 
     def test_upload_nonexistent_image_raises_error(self, mock_auth, tmp_path):
         """Test that uploading a non-existent image raises FileNotFoundError."""

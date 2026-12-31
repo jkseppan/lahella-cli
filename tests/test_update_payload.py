@@ -1,8 +1,5 @@
-#!/usr/bin/env python3
 """
-Test suite for update_payload.py - building update payloads for modified activities.
-
-Run with: uv run pytest test_update_payload.py -v
+Tests for building the payloads of creates and updates.
 """
 
 from lahella_cli.update_payload import build_update_payload

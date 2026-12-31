@@ -67,6 +67,5 @@ requires = ["uv_build>=0.9.21,<0.10.0"]
 build-backend = "uv_build"
 
 [tool.ty.src]
-# Exclude test files - type errors there would just cause test failures anyway
-# and scripts declare their own dependencies.
-exclude = ["tests/test_*.py", "scripts"]
+# Type errors in the tests would make them fail anyway.
+exclude = ["tests/test_*.py"]

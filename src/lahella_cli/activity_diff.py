@@ -1,9 +1,8 @@
-#!/usr/bin/env python3
 """
-Diff detection between local YAML activities and server state.
+Finding and showing the differences between two versions of an activity.
 
-This module compares activities to detect meaningful differences,
-handling HTML content semantically and treating certain arrays as sets.
+The same content can come back from the website with different HTML or in a
+different order, so only what makes a difference to a reader counts.
 """
 
 import difflib
@@ -36,7 +35,6 @@ class FieldDiff:
         return f"{self.path}: {self.server_value!r} -> {self.local_value!r}"
 
 
-# Fields where HTML content should be compared semantically
 HTML_FIELDS = {
     f"{field}.{loc}"
     for field in (
@@ -49,7 +47,7 @@ HTML_FIELDS = {
     for loc in LOCALES
 }
 
-# Fields where arrays should be compared as sets (order doesn't matter)
+# Lists whose order means nothing.
 SET_FIELDS = {
     "categories.themes",
     "categories.formats",
@@ -91,8 +89,8 @@ def values_equal(
     """
     Compare two values at the given path.
 
-    Returns True if values are equivalent, False if different.
-    Applies default values when local_val is None and a default exists.
+    A value missing from the YAML means its default, because that is what
+    would be sent.
     """
     path = _CHANNEL_PREFIX.sub("", path)
     if local_val is None and path in DEFAULT_VALUES:
@@ -129,14 +127,14 @@ def _flatten_dict(d: dict, prefix: str = "") -> dict[str, Any]:
     return result
 
 
-# Fields to ignore when comparing (metadata, UUIDs, etc.)
+# These describe the copy on the server and are never sent.
 IGNORED_FIELDS = {
     "_key",
     "_status",
 }
 
-# Server-generated fields: ignore if they only exist on server (local_value is None)
-# These use suffix matching (endswith)
+# The website works these out from the address, so their absence from the YAML
+# is not an edit.
 SERVER_GENERATED_SUFFIXES = {
     ".coordinates",
     ".zoom",
@@ -164,7 +162,6 @@ def _strip_server_only_fields(local_obj: Any, server_obj: Any) -> tuple[Any, Any
             local_val = local_obj.get(key)
             server_val = server_obj.get(key)
 
-            # Skip server-only generated fields
             if key in ("coordinates", "zoom") and key not in local_obj:
                 continue
 
@@ -213,7 +210,6 @@ def diff_activities(
     """
     diffs: list[FieldDiff] = []
 
-    # Strip server-only generated fields for fair comparison
     local_stripped, server_stripped = _strip_server_only_fields(local, server)
 
     local_flat = _flatten_dict(local_stripped)
@@ -228,7 +224,6 @@ def diff_activities(
         local_val = local_flat.get(path)
         server_val = server_flat.get(path)
 
-        # Skip server-generated fields that don't exist locally
         if local_val is None and _is_server_generated_field(path):
             continue
 
@@ -239,8 +234,8 @@ def diff_activities(
                 server_value=server_val,
             ))
 
-    # If image.id matches, don't report image.path as a diff
-    # (the image is already uploaded correctly)
+    # The server knows nothing about local files. With the same id, the picture
+    # has been uploaded already.
     local_image_id = local_flat.get("image.id")
     server_image_id = server_flat.get("image.id")
     if local_image_id and server_image_id and local_image_id == server_image_id:
@@ -249,19 +244,17 @@ def diff_activities(
     return diffs
 
 
-# ANSI color codes used when colorized output is enabled.
 _RESET = "\033[0m"
 _BOLD = "\033[1m"
 _CYAN = "\033[36m"
 _GREEN = "\033[32m"
 _RED = "\033[31m"
 
-# Values shorter than this keep the compact "server:"/"local:" two-line form;
-# longer strings get a word-level inline diff instead.
+# In texts longer than this it is hard to spot a change, so only the changed
+# words are marked instead of showing both versions.
 SHORT_VALUE_THRESHOLD = 60
 
-# Target width (in columns) for wrapped word-diff output. Text is indented by
-# 6 spaces, so keep the wrap width comfortably under ~100 total columns.
+# Together with the indentation, this fits in a terminal of 100 columns.
 _DIFF_WRAP_WIDTH = 94
 
 
@@ -354,10 +347,8 @@ def _format_list_diff(
     """
     Render list diffs as one-per-line added/removed entries (set difference).
 
-    Returns None if the list items aren't hashable (falls back to the
-    compact two-line form) or if there's no actual set difference to show
-    (e.g. only ordering differs, in which case the caller shouldn't have
-    treated this as a diff, but we defensively fall back anyway).
+    Returns None if that is not possible, because the items are not hashable
+    or only their order differs.
     """
     try:
         new_set = set(new)

@@ -1,8 +1,5 @@
-#!/usr/bin/env python3
 """
-Test suite for field_mapping.py
-
-Run with: uv run pytest test_field_mapping.py -v
+Tests for the conversion between YAML and API.
 """
 
 import time

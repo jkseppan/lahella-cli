@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for the unified ``lahella`` CLI (click-based)."""
 
 import json

@@ -1,8 +1,8 @@
-#!/usr/bin/env python3
 """
-Shared authentication helper for lahella.fi automation.
+The user's login: where it is kept, and how it is renewed.
 
-Handles token refresh and session management.
+The access token expires quickly. A session therefore starts by trying it out,
+and if necessary gets a new one with the refresh token.
 """
 
 import sys
@@ -52,7 +52,7 @@ def load_login(auth: dict, kind: str) -> str | None:
     Get the "cookies" or the "password".
 
     What is in auth.yaml comes first: it is there because the user wants so, or
-    has just put it there, or because of an old version of this tool.
+    has just put it there, or because lahella-cli 0.1 kept it there.
     """
     if auth.get(kind) or uses_file(auth):
         return auth.get(kind) or None
@@ -187,13 +187,9 @@ def try_refresh_token(session: httpx2.Client) -> dict | None:
 
 def get_authenticated_session(auto_refresh: bool = True) -> httpx2.Client:
     """
-    Get an authenticated httpx2.Client session.
+    Open a session with the user's cookies, or exit with a message.
 
-    Args:
-        auto_refresh: If True, will attempt to refresh token if auth fails
-
-    Returns:
-        Authenticated httpx2.Client session
+    Without auto_refresh the cookies are not tried out.
     """
     auth_config = load_auth_config()
     try:

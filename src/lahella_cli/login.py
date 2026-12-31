@@ -1,9 +1,4 @@
-#!/usr/bin/env python3
-"""
-Automate login to hallinta.lahella.fi.
-
-Used by the ``lahella login`` subcommand.
-"""
+"""Getting the cookies by filling in the website's login form in a headless browser."""
 
 import time
 

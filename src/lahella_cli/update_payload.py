@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Build API payloads for creating and updating activities.
 

@@ -1,8 +1,4 @@
-"""
-Removing activities from the server, or from public view.
-
-Library functions backing the ``lahella delete`` subcommand.
-"""
+"""Removing activities from the server, or from public view."""
 
 import json
 from datetime import date

@@ -1,8 +1,5 @@
-#!/usr/bin/env python3
 """
-Test suite for activity_diff.py - diff detection between local YAML and server state.
-
-Run with: uv run pytest test_activity_diff.py -v
+Tests for finding and showing differences between local and server versions.
 """
 
 
@@ -363,12 +360,12 @@ class TestFormatDiffs:
         assert "{+" in result and "+}" in result
         # unchanged words should appear plainly (not bracketed)
         assert "This is a fairly long description" in result
-        # should not fall back to the old truncated-repr form
+        # the two-line form is for short values
         assert "server:" not in result
         assert "local:" not in result
 
     def test_short_values_keep_compact_form_even_with_word_diff_available(self):
-        """Values under the threshold should keep the old two-line compact form."""
+        """Values under the threshold should be shown on two lines."""
         diffs = [FieldDiff(
             path="title.fi",
             local_value="New title here",

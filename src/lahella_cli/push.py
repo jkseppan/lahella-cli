@@ -1,8 +1,9 @@
-#!/usr/bin/env python3
 """
-Push one local event to the server and check that the server kept it.
+Sending an update safely.
 
-Library functions backing the ``lahella push`` and ``lahella create`` subcommands.
+The API replaces the whole activity without asking whether somebody else has
+edited it, and may drop or change what it is sent. So the activity is fetched
+once more just before an update, and again afterwards.
 """
 
 import time

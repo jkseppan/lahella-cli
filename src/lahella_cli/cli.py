@@ -1,8 +1,8 @@
-#!/usr/bin/env python3
-"""Unified ``lahella`` command-line interface.
+"""
+The ``lahella`` command: options, questions, messages and exit statuses.
 
-A single click group with subcommands (init, login, logout, auth, list, download,
-create, push, pull, delete) replacing the old collection of ``lahella-*`` scripts.
+What the commands do to files and to the server is in the other modules, so
+that it can be used and tested without a terminal.
 """
 
 import json
@@ -122,20 +122,18 @@ def format_event_list(events: list[dict]) -> str:
 def resolve_event(events: list[dict], selector: str) -> dict:
     """Resolve a single event from ``events`` given a selector string.
 
-    Tries, in order: exact ``_key`` match, 1-based integer index, exact title
-    match (fi/en, case-insensitive), then substring title match. Raises
-    ClickException (listing available events) on no match or an ambiguous
-    substring match.
+    Tries, in order: exact ``_key``, 1-based index, exact title in any language,
+    part of a title. The exact ones come first so that every event can be
+    selected, even if its title is a part of another one's. Raises
+    ClickException if nothing matches, or several events do.
     """
     sel = selector.strip()
     available = f"Available events:\n{format_event_list(events)}"
 
-    # 1. Exact _key match
     for event in events:
         if own_key(event) == sel:
             return event
 
-    # 2. Integer index (1-based)
     if sel.isdigit():
         idx = int(sel) - 1
         if 0 <= idx < len(events):
@@ -144,7 +142,6 @@ def resolve_event(events: list[dict], selector: str) -> dict:
 
     low = normalize_text(sel)
 
-    # 3. Exact title match (fi or en, case-insensitive)
     exact = [e for e in events if any(normalize_text(t) == low for t in _event_titles(e))]
     if len(exact) == 1:
         return exact[0]
@@ -153,7 +150,6 @@ def resolve_event(events: list[dict], selector: str) -> dict:
             f"'{selector}' matches several events by title exactly.\n{available}"
         )
 
-    # 4. Substring title match
     subs = [e for e in events if any(low in normalize_text(t) for t in _event_titles(e))]
     if len(subs) == 1:
         return subs[0]
@@ -505,7 +501,7 @@ def list_cmd() -> None:
 @click.option("--id", "id_", help="Download a single activity by its _key.")
 def download(output: Path | None, fmt: str, templates: Path, force: bool, id_: str | None) -> None:
     """Download activities from the server as YAML (default) or JSON."""
-    # Guard runs before any network access so it is safe/cheap to test.
+    # Before the download, so that nobody waits for it in vain.
     if output and output.exists() and not force:
         raise click.ClickException(
             f"{output} already exists. Use --force to overwrite it."

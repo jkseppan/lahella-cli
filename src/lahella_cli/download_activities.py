@@ -1,9 +1,8 @@
-#!/usr/bin/env python3
 """
-Download existing activities from hallinta.lahella.fi.
+Fetching activities from the server and writing them as YAML.
 
-Library functions backing the ``lahella list`` and ``lahella download``
-subcommands.
+Values that are the same as an anchor in the user's own file become references
+to it, because the point of the YAML is to say shared things only once.
 """
 
 import re
@@ -54,8 +53,8 @@ class TemplateMatcher:
 
     def __init__(self, events_file: Path = EVENTS_FILE):
         self.defaults = {}
-        self.anchors: dict[str, CommentedMap] = {}  # anchor_name -> CommentedMap
-        self.events_key: str = "events"  # root key for events list
+        self.anchors: dict[str, CommentedMap] = {}
+        self.events_key: str = "events"
         self._template_defaults: CommentedMap | None = None
         self._load_defaults(events_file)
 
@@ -70,7 +69,7 @@ class TemplateMatcher:
 
         defaults = (config or {}).get("defaults") or CommentedMap()
         self.defaults = defaults
-        self._template_defaults = defaults  # store for output
+        self._template_defaults = defaults
 
         self._extract_all_anchors(defaults)
 
@@ -78,7 +77,6 @@ class TemplateMatcher:
         """Return the template's defaults structure for use in output."""
         if self._template_defaults is None:
             return CommentedMap()
-        # Ensure all anchors are set to always_dump for output
         ensure_anchors_dump(self._template_defaults)
         return self._template_defaults
 
@@ -89,11 +87,7 @@ class TemplateMatcher:
         return None
 
     def _extract_all_anchors(self, obj, path: str = "") -> None:
-        """
-        Recursively extract all anchors from the defaults structure.
-
-        Preserves the actual anchor names from the YAML file.
-        """
+        """Collect all anchors below a node by name."""
         anchor_name = self._get_anchor_name(obj)
         if anchor_name:
             self.anchors[anchor_name] = obj
@@ -137,9 +131,8 @@ class TemplateMatcher:
             try:
                 return sorted(val1) == sorted(val2)
             except TypeError:
-                # Items are unorderable (e.g. dicts); fall back to an
-                # order-independent element-wise match.
-                # ponytail: O(n²), fine for small lists
+                # Dictionaries have no order to sort by. This is quadratic, but
+                # the lists are short.
                 used = [False] * len(val2)
                 for item1 in val1:
                     for i, item2 in enumerate(val2):
@@ -185,11 +178,9 @@ class TemplateMatcher:
         """
         if isinstance(obj, dict):
             result = CommentedMap()
-            # Preserve merge key if present
             if hasattr(obj, merge_attrib):
                 setattr(result, merge_attrib, getattr(obj, merge_attrib))
             for key, value in obj.items():
-                # Try to match this value to an anchor
                 anchor_obj = self.try_match_any_anchor(value)
                 if anchor_obj is not None:
                     result[key] = anchor_obj
@@ -246,7 +237,7 @@ class TemplateMatcher:
             if set(anchor_obj.keys()) <= {"fi", "en", "sv"}:
                 continue
 
-            # If anchor has 'type', require matching type
+            # Another type of place or activity needs other fields.
             if "type" in anchor_obj and obj.get("type") != anchor_obj.get("type"):
                 continue
 
@@ -434,7 +425,6 @@ def get_activity_status(activity: dict) -> str:
     if status:
         return status
 
-    # status is None - check visibility dates
     tags = activity.get("tags", {})
     visibility = tags.get("visibility", {})
     vis_start = visibility.get("start", 0)
@@ -500,7 +490,7 @@ def apply_template_matching(events: list, matcher: TemplateMatcher) -> tuple[Com
     processed_events = CommentedSeq()
 
     for event in events:
-        # Apply partial matching (merge keys) then exact matching (aliases)
+        # Merge keys first: they need the plain values that aliases would replace.
         cm = matcher.apply_partial_matching(event)
         cm = matcher.apply_anchors(cm)
         processed_events.append(cm)

@@ -1,10 +1,4 @@
-#!/usr/bin/env python3
-"""
-Create a course listing on lahella.fi using their API.
-
-Library functions backing the ``lahella create`` subcommand. The user must be
-authenticated (run ``lahella login``) so that there are cookies.
-"""
+"""The requests that upload pictures and create or change activities."""
 
 import mimetypes
 import sys

@@ -1,9 +1,8 @@
-#!/usr/bin/env python3
 """
-Declarative field mapping between YAML course format and Lähellä.fi API format.
+Conversion between the YAML of an event and the JSON of the Lähellä.fi API.
 
-This module provides bidirectional transformation between the user-friendly YAML
-schema (courses.yaml) and the API JSON format used by hallinta.lahella.fi.
+Most fields are listed in tables that work in both directions, so that what is
+downloaded and what is sent cannot drift apart.
 """
 
 import re
@@ -14,10 +13,8 @@ from html.parser import HTMLParser
 from typing import Any, Literal, TypedDict, cast
 from zoneinfo import ZoneInfo
 
-# ponytail: Lähellä.fi is Finland-only, so a single fixed timezone is used for
-# all date<->timestamp conversions. If per-activity timezones are ever needed,
-# thread schedule.timezone through these functions instead of using this
-# module-level constant.
+# Lähellä.fi only covers Finland. Using its time zone everywhere keeps the dates
+# right also when the computer is set to another one.
 HELSINKI_TZ = ZoneInfo("Europe/Helsinki")
 
 
@@ -203,7 +200,6 @@ def extract_html_text(html: str) -> str:
     try:
         extractor.feed(html)
     except Exception:
-        # Fallback: just strip tags with regex
         return normalize_text(re.sub(r'<[^>]+>', '', html))
 
     return normalize_text("".join(extractor.text_parts))
@@ -458,13 +454,11 @@ class FieldSpec:
 # FIELD MAPPINGS
 # =============================================================================
 
-# Note: These mappings handle "simple" fields. Special cases like channels,
-# demographics, and weekly schedules are handled separately in SpecialCases.
+# Fields that need more than moving a value from one place to another are in
+# SpecialCases.
 
 FIELD_MAPPINGS = [
     # --- Title & Translations ---
-    # Note: Text fields (summary, description, pricing.info) are stored as HTML
-    # and passed through without conversion. Use HTML in YAML files.
     # The server accepts a title in any single language, so none is
     # individually required; validate_required checks at least one exists.
     *(
@@ -487,7 +481,7 @@ FIELD_MAPPINGS = [
     # --- Pricing (type only, info handled above) ---
     FieldSpec("pricing.type", "traits.pricing", array_wrap=True, default="paid"),
     # --- Image ---
-    # Note: image.path is handled specially (upload), image.id comes from download
+    # image.path is not here, because a file has to be uploaded to get an id.
     FieldSpec("image.alt", "traits.photoAlt"),
     FieldSpec("image.id", "traits.photo"),
     # --- Server metadata (download only, never sent; see Transformer.yaml_to_api) ---
