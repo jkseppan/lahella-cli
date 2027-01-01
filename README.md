@@ -27,7 +27,9 @@ Jos yhdistykselläsi tai seurallasi on useita toistuvia tapahtumia,
 kuten eri paikoissa ja eri aikoina tapahtuvia kursseja tai treenejä,
 kaikkien pitäminen ajan tasalla lähellä.fi:ssä on työlästä ja virhealtista.
 Varsinkin jos kursseista on valmis koneluettava lista ilmoittautumisjärjestelmää
-tai kotisivuja varten, tuntuu hölmöltä klikkailla ja naputella tiedot selaimessa
+tai kotisivuja varten, tuntuu hölmöltä
+[klikkailla ja naputella](https://www.youtube.com/watch?v=TKdZxuLYeiU)
+tiedot selaimessa
 lähellä.fi:hin. Päivitykset ja korjaukset jäävät helposti tekemättä.
 
 Monella järjestöllä on teknisesti taitavia vapaaehtoisia.
@@ -56,7 +58,8 @@ tekoälyn avulla ennen kuin syötät sille salasanojasi!
 
 ## Asennus ja käyttöönotto
 
-- [Ota lähellä.fi käyttöön](https://www.lahella.fi/forms/create-group) ja tee ainakin yksi toimintailmoitus
+- [Ota lähellä.fi käyttöön](https://www.lahella.fi/forms/create-group) ja
+  [tee ainakin yksi toimintailmoitus](https://www.youtube.com/watch?v=TKdZxuLYeiU).
 - Selvitä järjestösi tunniste lähellä.fi:ssä:
   kirjaudu sivulla [hallinta.lahella.fi](https://hallinta.lahella.fi) ja mene osoitteeseen
   <https://hallinta.lahella.fi/en-GB/groups>: kopioi linkin `_key`-parametri talteen.
@@ -228,3 +231,4 @@ samassa kansiossa ja pyydä sitä hoitamaan homma.
 Komento kopioi assistentin ohjeet kansioihin
 `.claude/skills` (Claude Code) ja `.agents/skills` (Codex ja muut).
 Kun päivität lahella-cli:n, päivitä ohjeetkin: `lahella install-skill --force`.
+
