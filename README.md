@@ -6,20 +6,30 @@
 Ylläpidä tapahtumatietoja tekstitiedostona ja synkronoi 
 [Lähellä.fi](https://lahella.fi):hin automaattisesti.
 
+*In English:* keep your organisation's activity listings on
+[Lähellä.fi](https://lahella.fi), a Finnish directory of hobby and volunteer activities,
+in sync with a text file. [Read more](#in-english).
+
 ## Mikä on Lähellä.fi?
 
-[Lähellä.fi](https://lahella.fi) on hakemisto monenlaisesta
-kolmannen sektorin harrastus- ja vapaaehtoistekemisestä.
-Järjestöt voivat ilmoittaa siellä maksutta,
-ja jos tähdet ovat oikeassa asennossa, tiedot päätyvät myös
-[suomi.fi:n organisaatiohakemistoon](https://www.suomi.fi/organisaatio/)
-ja erilaisiin
-[hyvinvointialueiden luetteloihin](https://hyte.fi/hyvinvointialueet-ja-kunnat-hyodyntavat-lahella-fi-tietoa-nettisivuillaan/).
-Varsinkin terveyteen ja hyvinvointiin liittyvien
-järjestöjen kannattaa lisätä tietonsa hakemistoihin,
-joista apua itselleen hakeva potilas tai potilaalleen hakeva lääkäri voi ne löytää.
-Mutta mitä enemmän harrastuksia ja vapaaehtoistoimintaa Lähellässä on,
-sitä hyödyllisempi siitä tulee kaikille.
+[Lähellä.fi](https://lahella.fi) on järjestöjen oma, maksuton hakemisto
+kolmannen sektorin harrastus- ja vapaaehtoistoiminnalle.
+Monelle järjestölle luontainen ilmoitusalusta on Facebook (tai muu vastaava),
+mutta siellä näkyvyydestä päättää amerikkalaisen somejätin algoritmi
+ja lukija tarvitsee tilin.
+Lähellä.fi on kotimainen ja avoin kaikille ilman kirjautumista.
+
+Lisäksi Lähellä.fi:n tiedot voivat levitä edelleen
+[Suomi.fi-palveluun](https://www.suomi.fi/organisaatio/) ja
+[hyvinvointialueiden sivuille](https://hyte.fi/hyvinvointialueet-ja-kunnat-hyodyntavat-lahella-fi-tietoa-nettisivuillaan/).
+Tästä on hyötyä varsinkin terveyttä ja hyvinvointia edistäville järjestöille,
+kuten matalan kynnyksen liikuntaseuroille ja potilasyhdistyksille:
+toimintasi löytää myös potilas tai hänen lääkärinsä,
+joka etsii hoidon tueksi vaikkapa tasapainoharjoittelua.
+
+Mitä enemmän toimintaa Lähellässä on, sitä hyödyllisempi se on kaikille.
+Ilmoitusten ylläpito on kuitenkin työlästä, joten se saattaa vapaaehtoisvoimin
+toimivissa järjestöissä jäädä toiselle sijalle.
 
 ## Minkä ongelman lahella-cli ratkaisee?
 
@@ -29,8 +39,8 @@ kaikkien pitäminen ajan tasalla lähellä.fi:ssä on työlästä ja virhealtist
 Varsinkin jos kursseista on valmis koneluettava lista ilmoittautumisjärjestelmää
 tai kotisivuja varten, tuntuu hölmöltä
 [klikkailla ja naputella](https://www.youtube.com/watch?v=TKdZxuLYeiU)
-tiedot selaimessa
-lähellä.fi:hin. Päivitykset ja korjaukset jäävät helposti tekemättä.
+tiedot selaimessa lähellä.fi:hin.
+Päivitykset ja korjaukset jäävät helposti tekemättä.
 
 Monella järjestöllä on teknisesti taitavia vapaaehtoisia.
 Jos olet tällainen, olet varmaan miettinyt tekoälyavustimien käyttöä ilmoittamiseen.
@@ -39,15 +49,19 @@ uskalla luottaa. Eri kerroilla voi tulla eri lopputulos.
 Sen sijaan `lahella-cli` on täysin deterministinen ohjelma
 (vaikka tekoälyavusteisesti tehty),
 jolla synkronoit tekstimuodossa olevat tapahtumatiedot lähellä.fi-sivulle.
+Tekoäly voi silti tehdä hankalimman osuuden,
+joka on nyt YAML-tiedoston tuottaminen eikä enää verkkolomakkeen täyttäminen
+(ks. [_Tehokäyttö oikeasti_](#tehokäyttö-oikeasti)).
 
 Etuja:
 - komentorivityökalu: käytä shelliä webbilomakkeiden sijaan
 - eräajo: päivitä kaikki tapahtumat kerralla
 - versiohistoria: kuvaukset ovat rakenteista tekstiä, laita ne gitiin
 - yhdenmukaisuus: kirjoita toistuvat tekstit, paikat, hinnat jne. vain kerran
-  ja viittaa niihin tapahtumista.
+  ja viittaa niihin tapahtumista
+- omistajuus: tiedot ovat omalla tietokoneellasi, eivät vain jonkun muun pilvipalvelimella.
 
-Tämä luultavasti ei kannata, jos:
+Sen sijaan `lahella-cli` ei ole sinulle, jos:
 - et ymmärtänyt edellistä listaa tai vakuuttunut sen eduista
 - et pidä rakenteisista YAML-tiedostoista
 - ilmoitat vain yhdestä tapahtumasta.
@@ -227,8 +241,112 @@ Siksi osoitteen yhteisillä osilla on oma ankkurinsa `helsinki`.
 
 Eihän kukaan jaksa kirjoittaa YAMLia itse vuonna 2027.
 Aja tapahtumakansiossasi `lahella install-skill`, käynnistä tekoälyassistenttisi
-samassa kansiossa ja pyydä sitä hoitamaan homma.
-Komento kopioi assistentin ohjeet kansioihin
+samassa kansiossa ja pyydä sitä lisäämään kevään kurssit.
+
+Tämä on eri asia kuin käskeä assistenttia "päivittämään ilmoitukset" selaimessa.
+Assistentti ei klikkaile lomakkeita vaan muokkaa tekstitiedostoa.
+Näet tulokset `git diff`illä ja voit muokata tiedostoa itse.
+Lähellä.fi:hin tiedot vie edelleen `lahella push`:
+se lähettää vain erot, näyttää ne pyydettäessä etukäteen
+ja tarkistaa lopputuloksen, ajoi sen sitten ihminen tai kone.
+
+Komento `lahella install-skill` kopioi assistentin ohjeet kansioihin
 `.claude/skills` (Claude Code) ja `.agents/skills` (Codex ja muut).
 Kun päivität lahella-cli:n, päivitä ohjeetkin: `lahella install-skill --force`.
+
+## In English
+
+`lahella-cli` keeps an organisation's listings on [Lähellä.fi](https://lahella.fi/en-GB)
+in sync with a YAML file on your own computer.
+It is unofficial, and you use it at your own risk:
+review the code, yourself or at least with an AI assistant, before you give it your password.
+
+### Why Lähellä.fi?
+
+Lähellä.fi is a free Finnish directory of hobby and volunteer activities,
+run by the non-profit sector itself.
+Many organisations announce their activities on Facebook or a similar platform,
+where an American company's algorithm decides who sees them and readers need an account.
+Lähellä.fi is open to everyone without logging in, and its data can flow on to further directories,
+where a patient or their doctor may be looking for, say, balance training to support treatment,
+which is exactly where you'd want your yoga or tai chi class to be discoverable.
+
+### Why this tool?
+
+Keeping many recurring courses up to date through a web form is slow and error-prone,
+so in a volunteer-run organisation it does not always happen.
+With `lahella-cli` the master copy is a text file on your computer
+that you sync over to the Lähellä service.
+This is [POSSE](https://indieweb.org/POSSE)
+(Publish on your Own Site, Syndicate Elsewhere) applied to event listings:
+your website or registration system probably already runs on a machine-readable list of courses,
+so just add Lähellä.fi as one more place to publish that list.
+
+- Batch: update every listing with one command.
+- History: kee yourn structured text files in git.
+- Consistency: write shared texts, places and prices once and refer to them using YAML anchors.
+- Predictability: the program is deterministic. It sends only the differences,
+  shows them first and checks the result afterwards.
+
+It is probably not for you if you have a single listing or dislike YAML.
+
+### Getting started
+
+- [Register your organisation](https://www.lahella.fi/en-GB/forms/create-group) on Lähellä.fi and
+  [create at least one listing](https://www.youtube.com/watch?v=TKdZxuLYeiU) (video in Finnish).
+- Find your organisation's id: log in at [hallinta.lahella.fi](https://hallinta.lahella.fi/en-GB),
+  go to <https://hallinta.lahella.fi/en-GB/groups> and copy the `_key` parameter of the link.
+- Install with [uv](https://docs.astral.sh/uv/getting-started/installation/):
+  `uv tool install --with-executables-from playwright lahella-cli`,
+  then `playwright install chromium`.
+- Make a folder for the listings and run `git init`, `lahella init` and `lahella login` in it.
+- Download your listings: `lahella download -o events.yaml`.
+- Edit `events.yaml`, run `lahella validate` and then `lahella push`.
+
+### Commands
+
+| Command | What it does |
+|---------|--------------|
+| `lahella init` | Asks for your e-mail address and your organisation's id, saves them in `auth.yaml` and writes `lahella-schema.json` and `example.yaml` |
+| `lahella login` | Logs in and saves the login in your system keychain |
+| `lahella auth` | Checks that the login is still valid and renews it if needed |
+| `lahella list` | Lists the listings on the server |
+| `lahella download` | Downloads the listings to your computer |
+| `lahella validate` | Checks the events file |
+| `lahella pull` | Brings changes from the server into the file |
+| `lahella push` | Sends changes in the file to the server |
+| `lahella create` | Creates a new listing on the server from `events.yaml` |
+| `lahella delete` | Deletes a listing from the server by its id |
+| `lahella install-skill` | Installs instructions (a "skill") for an AI assistant |
+
+Ordinary updates need only `pull` and `push`.
+A new listing needs `create`: it is created as a draft, and publishing it takes the browser.
+`push` never touches the publication status of an event.
+`delete` takes the server's id, which `lahella list` shows in brackets,
+and does not delete a listing that is still in `events.yaml`: remove it from the file first.
+
+### File format
+
+`events.yaml` follows the data model of Lähellä.fi's API.
+`lahella init` writes a schema to `lahella-schema.json`,
+which a compatible editor uses for checking and autocompletion.
+Descriptions and other long texts are a restricted form of HTML.
+
+The [example above](#tehokäyttö) shows how YAML anchors and merge keys
+let several listings share a place, a season, a price or a paragraph.
+A description can be a list of parts that are joined together.
+Merging is not recursive: a listing's own `pricing` replaces the shared one entirely.
+
+### With an AI assistant
+
+Nobody wants to write YAML by hand.
+Run `lahella install-skill` in your listings folder,
+start your AI assistant there and ask it to add the spring courses.
+
+This is not the same as telling an assistant "update my listings in Chrome, make no mistakes".
+The assistant edits a text file instead of clicking through forms,
+so you can read its work with `git diff` and change it yourself before invoking `lahella push`.
+
+The instructions go to `.claude/skills` (Claude Code) and `.agents/skills` (Codex and others).
+After upgrading lahella-cli, refresh them with `lahella install-skill --force`.
 
